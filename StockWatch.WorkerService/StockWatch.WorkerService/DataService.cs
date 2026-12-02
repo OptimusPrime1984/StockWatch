@@ -13,7 +13,6 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace StockWatch.WorkerService.Services
 {
@@ -23,7 +22,6 @@ namespace StockWatch.WorkerService.Services
         private readonly HttpClient _httpClient;
         private readonly IConfiguration _config;
         private readonly IPushNotificationService _pushService;
-        private TickerConfig _adminConfig;
         private int _tokenIndex = 0;
 
         // Token operations always go to PROD DB (SqlConnectionString).
@@ -41,7 +39,7 @@ namespace StockWatch.WorkerService.Services
 
         private SqlConnection OpenProdConnection() => new SqlConnection(ProdConnStr);
 
-        private async Task<List<ApiSetting>> GetAllTokens(SqlConnection conn)
+        private async Task<List<ApiSetting>> GetAllTokens()
         {
             // Always read tokens from PROD
             using var prodConn = OpenProdConnection();
@@ -49,6 +47,7 @@ namespace StockWatch.WorkerService.Services
                 "SELECT * FROM API_SETTINGS WHERE ACCESS_TOKEN IS NOT NULL"
             )).ToList();
         }
+
         public async Task RunFullCycle(CancellationToken ct)
         {
             try
@@ -58,10 +57,10 @@ namespace StockWatch.WorkerService.Services
                 using var conn = new SqlConnection(sqlConn);
                 await conn.OpenAsync(ct);
                 var tickerConfigs = (await conn.QueryAsync<TickerConfig>("SELECT * FROM WATCHED_TICKERS")).ToList();
-                var apiPool = await GetAllTokens(conn); // reads from PROD
+                var apiPool = await GetAllTokens();
                 if (!apiPool.Any())
                 {
-                    await _pushService.SendAsync("SYSTEM", "❌ 错误：API Token 池为空！");
+                    await _pushService.SendAsync("SYSTEM", "ERROR: API Token pool is empty.");
                     return;
                 }
                 if (!tickerConfigs.Any())
@@ -75,30 +74,34 @@ namespace StockWatch.WorkerService.Services
                     if (ct.IsCancellationRequested) break;
 
                     var currentApi = apiPool[_tokenIndex % apiPool.Count];
-
                     string currentSymbol = config.TICKER.Trim().ToUpper();
                     try
                     {
-                        _logger.LogInformation($">>> 正在抓取: {currentSymbol}");
+                        _logger.LogInformation($">>> Fetching: {currentSymbol}");
                         var response = await SendRequestWithToken(currentSymbol, currentApi.ACCESS_TOKEN);
 
                         // 401 — refresh token, always using PROD connection
                         if (response.StatusCode == HttpStatusCode.Unauthorized)
                         {
-                            _logger.LogWarning("Token 过期，正在尝试刷新...");
+                            _logger.LogWarning("Access token expired, attempting refresh...");
                             using var prodConn = OpenProdConnection();
-                            bool refreshed = await ManualRefreshToken(prodConn, apiPool[_tokenIndex]);
+                            bool refreshed = await ManualRefreshToken(prodConn, apiPool[_tokenIndex % apiPool.Count]);
                             if (refreshed)
                             {
-                                currentApi.ACCESS_TOKEN = await GetTokenFromDb(prodConn, apiPool[_tokenIndex].API_ID);
+                                currentApi.ACCESS_TOKEN = await GetTokenFromDb(prodConn, apiPool[_tokenIndex % apiPool.Count].API_ID);
                                 response = await SendRequestWithToken(currentSymbol, currentApi.ACCESS_TOKEN);
+                            }
+                            else
+                            {
+                                _logger.LogError("Token refresh failed. Skipping this cycle.");
+                                await _pushService.SendAsync("SYSTEM", "Token refresh failed. Please re-authorize via OAuth Management.");
+                                return;
                             }
                         }
 
                         if (response.IsSuccessStatusCode)
                         {
                             var data = await response.Content.ReadFromJsonAsync<OptionChainResponse>(cancellationToken: ct);
-
                             if (data?.status == "SUCCESS")
                             {
                                 await ProcessAndSave(data, currentSymbol, conn, config);
@@ -106,24 +109,23 @@ namespace StockWatch.WorkerService.Services
                         }
                         else
                         {
-                            _logger.LogError($"{currentSymbol} API 返回错误: {response.StatusCode}");
-                            await _pushService.SendAsync("SYSTEM", $"{currentSymbol} API 返回错误: {response.StatusCode}");
+                            _logger.LogError($"{currentSymbol} API error: {response.StatusCode}");
+                            await _pushService.SendAsync("SYSTEM", $"{currentSymbol} API error: {response.StatusCode}");
                         }
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError($"{currentSymbol} 处理过程中发生异常: {ex.Message}");
-                        await _pushService.SendAsync("SYSTEM", $"{currentSymbol} 处理过程中发生异常: {ex.Message}");
+                        _logger.LogError($"{currentSymbol} exception: {ex.Message}");
+                        await _pushService.SendAsync("SYSTEM", $"{currentSymbol} exception: {ex.Message}");
                     }
 
-                    await Task.Delay(10000, ct); // 柜子服务器虽然强，但也得保护 API 频率
+                    await Task.Delay(10000, ct);
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError($"[FATAL] 本轮抓取彻底失败: {ex.Message}");
-                // 可以选择在这里给 Telegram 发个警报，告诉你服务器可能断网了
-                await _pushService.SendAsync("SYSTEM", "抓取任务发生异常，请检查网络或 API 状态。");
+                _logger.LogError($"[FATAL] Cycle failed: {ex.Message}");
+                await _pushService.SendAsync("SYSTEM", $"Worker cycle failed: {ex.Message}");
             }
         }
 
@@ -132,7 +134,7 @@ namespace StockWatch.WorkerService.Services
             int threshold = _config.GetValue<int>("Config:VolumeThreshold", 500);
             double underlyingPrice = data.underlyingPrice;
 
-            // 1. Write to PROD (primary connection, already open)
+            // 1. Write to primary DB
             using var trans = conn.BeginTransaction();
             try
             {
@@ -143,12 +145,12 @@ namespace StockWatch.WorkerService.Services
             catch (Exception ex)
             {
                 await trans.RollbackAsync();
-                _logger.LogError($"数据库写入失败 ({rootSymbol}): {ex.Message}");
-                await _pushService.SendAsync("SYSTEM", $"数据库写入失败 ({rootSymbol}): {ex.Message}");
-                return; // Don't attempt DEV write if PROD failed
+                _logger.LogError($"DB write failed ({rootSymbol}): {ex.Message}");
+                await _pushService.SendAsync("SYSTEM", $"DB write failed ({rootSymbol}): {ex.Message}");
+                return;
             }
 
-            // 2. Mirror to DEV if DevSqlConnectionString is configured (remove to disable)
+            // 2. Mirror to DEV if DevSqlConnectionString is configured
             var devConnStr = _config.GetValue<string>("Config:DevSqlConnectionString");
             if (!string.IsNullOrWhiteSpace(devConnStr))
             {
@@ -164,7 +166,6 @@ namespace StockWatch.WorkerService.Services
                 }
                 catch (Exception ex)
                 {
-                    // DEV failure must never affect PROD — just log it
                     _logger.LogWarning($"[DEV] Mirror write failed for {rootSymbol}: {ex.Message}");
                 }
             }
@@ -176,12 +177,11 @@ namespace StockWatch.WorkerService.Services
 
             foreach (var dateEntry in map)
             {
-
                 foreach (var strikeEntry in dateEntry.Value)
                 {
                     foreach (var c in strikeEntry.Value)
                     {
-                        // 1. Full Field MERGE and get VolumeChange
+                        // 1. MERGE into OPTION_CONTRACTS and get volume change
                         var volumeChange = await conn.QueryFirstOrDefaultAsync<int?>(@"
                     DECLARE @OutputTable TABLE (Change INT);
                     MERGE INTO OPTION_CONTRACTS AS target
@@ -191,7 +191,7 @@ namespace StockWatch.WorkerService.Services
                             VOLUME_CHANGE = @vol - ISNULL(target.TOTAL_VOLUME, 0),
                             PREVIOUS_VOLUME = target.TOTAL_VOLUME,
                             TOTAL_VOLUME = @vol, 
-                            OPEN_INTEREST = @oi, -- 存入未平仓量
+                            OPEN_INTEREST = @oi,
                             BID = @b, ASK = @a, LAST_PRICE = @lp,
                             VOLATILITY = @volat,
                             DELTA = @d, GAMMA = @g, THETA = @t, VEGA = @v, RHO = @rho,
@@ -212,7 +212,7 @@ namespace StockWatch.WorkerService.Services
                                 oi = c.openInterest,
                                 b = c.bid,
                                 a = c.ask,
-                                lp = c.last, // 注意：JSON里叫 last
+                                lp = c.last,
                                 volat = c.volatility,
                                 d = c.delta,
                                 g = c.gamma,
@@ -222,102 +222,90 @@ namespace StockWatch.WorkerService.Services
                                 itm = c.inTheMoney ? 1 : 0
                             }, trans);
 
-                        // if there is a big change, push it to telegram
-                        //Option requires a minimun purchase of 100
                         var actualVolumeChange = volumeChange ?? 0;
                         var dollarChange = actualVolumeChange * (c.bid + c.ask) / 2 * 100;
+
+                        // 2. Alert if large movement detected
                         if (dollarChange >= threshold && actualVolumeChange > 0)
                         {
-                            // 格式化金额：如果是 12,500,000 -> $12.5M
                             string formattedDollar = dollarChange switch
                             {
-                                >= 1_000_000_000 => $"${(dollarChange / 1_000_000_000):F2}B", // 十亿
-                                >= 1_000_000 => $"${(dollarChange / 1_000_000):F2}M",     // 百万
-                                >= 1_000 => $"${(dollarChange / 1_000):F1}K",         // 千
-                                _ => $"${dollarChange:F0}"                            // 原样
+                                >= 1_000_000_000 => $"${dollarChange / 1_000_000_000:F2}B",
+                                >= 1_000_000     => $"${dollarChange / 1_000_000:F2}M",
+                                >= 1_000         => $"${dollarChange / 1_000:F1}K",
+                                _                => $"${dollarChange:F0}"
                             };
 
                             string alertMsg = $"🚀 *OPTION MOVEMENT DETECTED*\n" +
-                                                 $"------------------\n" +
-                                                 $"Option Symbol: `{c.symbol}`\n" +
-                                                 $"Type: `{c.putCall}`\n" +
-                                                 $"Strike Price: `{c.strikePrice}`\n" +
-                                                 $"Spot Price:`{underlyingPrice:F2}`\n" +
-                                                 $"Amount: *{formattedDollar}*\n" +
-                                                 $"Volume: {volumeChange:N0} \n" +
-                                                 $"Open Interest: {c.openInterest:N0}\n" +
-                                                 $"Delta: {c.delta} | 💰Traded Option Price: {c.last}\n" +
-                                                 $"Eastern Time: {TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time")):HH:mm:ss}";
+                                             $"------------------\n" +
+                                             $"Option Symbol: `{c.symbol}`\n" +
+                                             $"Type: `{c.putCall}`\n" +
+                                             $"Strike Price: `{c.strikePrice}`\n" +
+                                             $"Spot Price: `{underlyingPrice:F2}`\n" +
+                                             $"Amount: *{formattedDollar}*\n" +
+                                             $"Volume: {volumeChange:N0}\n" +
+                                             $"Open Interest: {c.openInterest:N0}\n" +
+                                             $"Delta: {c.delta} | Traded Price: {c.last}\n" +
+                                             $"Eastern Time: {TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time")):HH:mm:ss}";
 
                             await _pushService.SendAsync(rootSymbol, alertMsg, tickerConfig);
 
-                            // 2. Promotion Logic (Upsert into WATCHED_OPTION_SYMBOL)
-                            // Use rootSymbol (e.g., 'NVDA') to keep the watchlist clean
+                            // Promote to WATCHED_OPTION_SYMBOL
                             await conn.ExecuteAsync(@"
-                                        IF NOT EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE [OPTION_SYMBOL] = @os)
-                                        BEGIN
-                                            INSERT INTO WATCHED_OPTION_SYMBOL (OPTION_SYMBOL, ADDED_DATE_UTC) 
-                                            VALUES (@os, GETUTCDATE());
-                                        END",
+                                IF NOT EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE [OPTION_SYMBOL] = @os)
+                                BEGIN
+                                    INSERT INTO WATCHED_OPTION_SYMBOL (OPTION_SYMBOL, ADDED_DATE_UTC) 
+                                    VALUES (@os, GETUTCDATE());
+                                END",
                                 new { os = c.symbol }, trans);
                         }
 
-                        // 1. 确保映射表中存在此合约的日期（简单高效的 UPSERT）
+                        // 3. Upsert OPTION_EXPIRATION_MAP for watched symbols
                         await conn.ExecuteAsync(@"
-                                        IF EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE OPTION_SYMBOL = @os)
-                                        AND NOT EXISTS (SELECT 1 FROM OPTION_EXPIRATION_MAP WHERE OPTION_SYMBOL = @os)
-                                        BEGIN
-                                            INSERT INTO OPTION_EXPIRATION_MAP (OPTION_SYMBOL, EXPIRATION_DATE) 
-                                            VALUES (@os, @ed);
-                                        END",
-                                        new { os = c.symbol, ed = dateEntry.Key.Split(':')[0] }, trans);
+                            IF EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE OPTION_SYMBOL = @os)
+                            AND NOT EXISTS (SELECT 1 FROM OPTION_EXPIRATION_MAP WHERE OPTION_SYMBOL = @os)
+                            BEGIN
+                                INSERT INTO OPTION_EXPIRATION_MAP (OPTION_SYMBOL, EXPIRATION_DATE) 
+                                VALUES (@os, @ed);
+                            END",
+                            new { os = c.symbol, ed = dateEntry.Key.Split(':')[0] }, trans);
 
-
-                        // 3. Save to History ONLY if the ticker is in WATCHED_OPTION_SYMBOL
+                        // 4. Save to history for watched symbols
                         await conn.ExecuteAsync(@"
-                                INSERT INTO OPTION_CONTRACTS_HISTORY (
-                                    OPTION_SYMBOL, UNDERLYING_SYMBOL, STRIKE_PRICE, 
-                                    BID, ASK, LAST_PRICE, TOTAL_VOLUME, 
-                                    VOLUME_CHANGE, OPEN_INTEREST, VOLATILITY, DELTA, 
-                                    PUT_CALL, UNDERLYING_PRICE,CREATE_DATETIME_UTC
-                                )
-                                SELECT @os, @us, @sp, @b, @a, @lp, @vol, @vChange, @oi, @volat, @d, @pc, @up,GETUTCDATE()
-                                WHERE EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE OPTION_SYMBOL = @os)",
-                                    new
-                                    {
-                                        os = c.symbol,
-                                        us = rootSymbol,
-                                        sp = c.strikePrice,
-                                        b = c.bid,
-                                        a = c.ask,
-                                        lp = c.last,
-                                        vol = c.totalVolume,
-                                        vChange = actualVolumeChange,
-                                        oi = c.openInterest,
-                                        volat = c.volatility,
-                                        d = c.delta,
-                                        pc = c.putCall,
-                                        up = underlyingPrice
-                                    }, trans);
+                            INSERT INTO OPTION_CONTRACTS_HISTORY (
+                                OPTION_SYMBOL, UNDERLYING_SYMBOL, STRIKE_PRICE, 
+                                BID, ASK, LAST_PRICE, TOTAL_VOLUME, 
+                                VOLUME_CHANGE, OPEN_INTEREST, VOLATILITY, DELTA, 
+                                PUT_CALL, UNDERLYING_PRICE, CREATE_DATETIME_UTC
+                            )
+                            SELECT @os, @us, @sp, @b, @a, @lp, @vol, @vChange, @oi, @volat, @d, @pc, @up, GETUTCDATE()
+                            WHERE EXISTS (SELECT 1 FROM WATCHED_OPTION_SYMBOL WHERE OPTION_SYMBOL = @os)",
+                            new
+                            {
+                                os = c.symbol,
+                                us = rootSymbol,
+                                sp = c.strikePrice,
+                                b = c.bid,
+                                a = c.ask,
+                                lp = c.last,
+                                vol = c.totalVolume,
+                                vChange = actualVolumeChange,
+                                oi = c.openInterest,
+                                volat = c.volatility,
+                                d = c.delta,
+                                pc = c.putCall,
+                                up = underlyingPrice
+                            }, trans);
 
-                        // 4. Recommendation logic:
-                        //    If this contract meets cheap long-dated criteria AND the underlying
-                        //    has a watched option whose expiry is within ±7 days of this contract,
-                        //    upsert it into RECOMMENDED_OPTIONS.
-                        //
-                        //    Criteria:
-                        //      - midpoint price (bid+ask)/2 < 100
-                        //      - delta > 0.3
-                        //      - expiration > today + 9 months
+                        // 5. Recommendation logic
                         var midPrice = (c.bid + c.ask) / 2m;
-                        var expirationDateStr = dateEntry.Key.Split(':')[0]; // "yyyy-MM-dd"
+                        var expirationDateStr = dateEntry.Key.Split(':')[0];
                         if (DateTime.TryParse(expirationDateStr, out var expirationDate)
                             && midPrice < 100m
                             && c.delta > 0.3m
                             && expirationDate > DateTime.UtcNow.Date.AddMonths(9))
                         {
                             await conn.ExecuteAsync(@"
-                                -- Find a watched option for the same underlying whose expiry is within ±7 days
                                 DECLARE @RelatedSymbol VARCHAR(50);
                                 SELECT TOP 1 @RelatedSymbol = wos.OPTION_SYMBOL
                                 FROM WATCHED_OPTION_SYMBOL wos
@@ -328,7 +316,6 @@ namespace StockWatch.WorkerService.Services
 
                                 IF @RelatedSymbol IS NOT NULL
                                 BEGIN
-                                    -- Upsert: update if already recommended today, insert otherwise
                                     IF EXISTS (
                                         SELECT 1 FROM RECOMMENDED_OPTIONS
                                         WHERE OPTION_SYMBOL = @os
@@ -382,19 +369,17 @@ namespace StockWatch.WorkerService.Services
                                     expDate = expirationDate
                                 }, trans);
                         }
-
                     }
                 }
             }
         }
-
 
         private async Task<bool> ManualRefreshToken(SqlConnection conn, ApiSetting apiSetting)
         {
             var clientId = _config.GetValue<string>("Config:SchwabClientId");
             var clientSecret = _config.GetValue<string>("Config:SchwabClientSecret");
 
-            // Fall back to reading credentials from TOS_ACCT_SETTINGS if not in config
+            // Fall back to TOS_ACCT_SETTINGS if not in config
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
             {
                 var tos = await conn.QueryFirstOrDefaultAsync<(string ClientId, string ClientSecret)>(
@@ -410,14 +395,22 @@ namespace StockWatch.WorkerService.Services
             }
 
             var refreshToken = await conn.QueryFirstOrDefaultAsync<string>(
-                "SELECT [REFRESH_TOKEN] FROM API_SETTINGS WHERE API_ID = " + apiSetting.API_ID.ToString());
+                "SELECT [REFRESH_TOKEN] FROM API_SETTINGS WHERE API_ID = @id",
+                new { id = apiSetting.API_ID });
 
-            if (string.IsNullOrEmpty(refreshToken)) return false;
+            if (string.IsNullOrEmpty(refreshToken))
+            {
+                _logger.LogError($"Refresh token not found for API_ID={apiSetting.API_ID}.");
+                return false;
+            }
+
+            _logger.LogInformation($"Attempting token refresh for API_ID={apiSetting.API_ID}, ClientId={clientId[..Math.Min(8, clientId.Length)]}...");
 
             var authInfo = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{clientId}:{clientSecret}"));
             var request = new HttpRequestMessage(HttpMethod.Post, "https://api.schwab.com/v1/oauth/token");
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authInfo);
-            request.Content = new FormUrlEncodedContent(new Dictionary<string, string> {
+            request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
                 { "grant_type", "refresh_token" },
                 { "refresh_token", refreshToken }
             });
@@ -427,27 +420,30 @@ namespace StockWatch.WorkerService.Services
             {
                 var tokens = await response.Content.ReadFromJsonAsync<SchwabTokenResponse>();
                 await conn.ExecuteAsync(@"
-    UPDATE API_SETTINGS 
-    SET ACCESS_TOKEN = @newAcc, 
-        REFRESH_TOKEN = @newRef, 
-        LAST_UPDATED_UTC = GETUTCDATE() 
-    WHERE API_ID = @id",
-     new
-     {
-         newAcc = tokens.access_token,
-         newRef = tokens.refresh_token,
-         id = apiSetting.API_ID
-     });
+                    UPDATE API_SETTINGS 
+                    SET ACCESS_TOKEN = @newAcc, 
+                        REFRESH_TOKEN = @newRef, 
+                        LAST_UPDATED_UTC = GETUTCDATE() 
+                    WHERE API_ID = @id",
+                    new { newAcc = tokens.access_token, newRef = tokens.refresh_token, id = apiSetting.API_ID });
+                _logger.LogInformation("Token refreshed successfully.");
                 return true;
             }
-            return false;
+            else
+            {
+                var errorBody = await response.Content.ReadAsStringAsync();
+                _logger.LogError($"Token refresh failed: {response.StatusCode} — {errorBody}");
+                return false;
+            }
         }
-        private async Task<string> GetTokenFromDb(SqlConnection conn,int apiId)
+
+        private async Task<string> GetTokenFromDb(SqlConnection conn, int apiId)
         {
             return await conn.QueryFirstOrDefaultAsync<string>(
-         "SELECT ACCESS_TOKEN FROM API_SETTINGS WHERE API_ID = @id",
-        new { id = apiId });
+                "SELECT ACCESS_TOKEN FROM API_SETTINGS WHERE API_ID = @id",
+                new { id = apiId });
         }
+
         private async Task<HttpResponseMessage> SendRequestWithToken(string symbol, string token)
         {
             var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.schwab.com/marketdata/v1/chains?symbol={symbol}&fields=greeks");
