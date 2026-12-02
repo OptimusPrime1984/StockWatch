@@ -291,5 +291,54 @@ namespace StockWatch.Dashboard.Services
                 new { UnderlyingSymbol = underlyingSymbol, ExpirationDateFilter = expirationDateFilter },
                 commandType: System.Data.CommandType.StoredProcedure)).ToList();
         }
+
+        // Get recommended options, optionally filtered by underlying symbol
+        public async Task<List<RecommendedOption>> GetRecommendedOptionsAsync(string underlyingSymbol = null)
+        {
+            using var conn = new SqlConnection(_connectionString);
+            var sql = @"
+                SELECT
+                    [ID]                    AS Id,
+                    [OPTION_SYMBOL]         AS OptionSymbol,
+                    [UNDERLYING_SYMBOL]     AS UnderlyingSymbol,
+                    [BID],
+                    [ASK],
+                    [LAST_PRICE]            AS LastPrice,
+                    [TOTAL_VOLUME]          AS TotalVolume,
+                    [OPEN_INTEREST]         AS OpenInterest,
+                    [VOLATILITY]            AS Volatility,
+                    [DELTA]                 AS Delta,
+                    [STRIKE_PRICE]          AS StrikePrice,
+                    [VOLUME_CHANGE]         AS VolumeChange,
+                    [PUT_CALL]              AS PutCall,
+                    [UNDERLYING_PRICE]      AS UnderlyingPrice,
+                    [EXPIRATION_DATE]       AS ExpirationDate,
+                    [RELATED_OPTION_SYMBOL] AS RelatedOptionSymbol,
+                    [CREATE_DATETIME_UTC]   AS CreateDateTimeUtc
+                FROM [RECOMMENDED_OPTIONS]
+                WHERE (@UnderlyingSymbol IS NULL OR [UNDERLYING_SYMBOL] = @UnderlyingSymbol)
+                ORDER BY [CREATE_DATETIME_UTC] DESC";
+
+            return (await conn.QueryAsync<RecommendedOption>(sql,
+                new { UnderlyingSymbol = (object)underlyingSymbol ?? DBNull.Value })).ToList();
+        }
+
+        // Get whale-movement history rows near a recommendation's expiration date (details panel)
+        public async Task<List<OptionContractHistory>> GetRecommendationDetailsAsync(string underlyingSymbol, DateTime expirationDate)
+        {
+            using var conn = new SqlConnection(_connectionString);
+            return (await conn.QueryAsync<OptionContractHistory>(
+                "SP_GET_RECOMMENDATION_DETAILS",
+                new { UnderlyingSymbol = underlyingSymbol, ExpirationDate = expirationDate.Date },
+                commandType: System.Data.CommandType.StoredProcedure)).ToList();
+        }
+
+        // Get distinct underlying symbols from RECOMMENDED_OPTIONS
+        public async Task<List<string>> GetRecommendedUnderlyingSymbolsAsync()
+        {
+            using var conn = new SqlConnection(_connectionString);
+            return (await conn.QueryAsync<string>(
+                "SELECT DISTINCT [UNDERLYING_SYMBOL] FROM [RECOMMENDED_OPTIONS] ORDER BY [UNDERLYING_SYMBOL]")).ToList();
+        }
     }
 }

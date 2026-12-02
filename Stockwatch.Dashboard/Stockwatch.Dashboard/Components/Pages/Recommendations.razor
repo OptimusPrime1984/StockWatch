@@ -1,0 +1,394 @@
+@page "/recommendations"
+@using Microsoft.AspNetCore.Authorization
+@using StockWatch.Shared.Models
+@using StockWatch.Dashboard.Services
+@inject PortfolioService DataService
+@attribute [Authorize]
+
+<PageTitle>Recommendations - StockWatch</PageTitle>
+
+<style>
+    .rec-container {
+        background-color: #f5f5f5;
+        min-height: 100vh;
+        padding: 20px;
+    }
+
+    .rec-layout {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+    }
+
+    @@media (max-width: 1024px) {
+        .rec-layout {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .panel-card {
+        background: white;
+        border: 1px solid #d0d0d0;
+        border-radius: 4px;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .panel-header {
+        background: #f0f0f0;
+        padding: 10px 14px;
+        font-weight: bold;
+        font-size: 12px;
+        text-transform: uppercase;
+        border-bottom: 1px solid #d0d0d0;
+        color: #000;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .panel-body {
+        flex: 1;
+        overflow-y: auto;
+        max-height: 75vh;
+    }
+
+    .data-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+        color: #00008B;
+    }
+
+    .data-table thead {
+        background: #f0f0f0;
+        position: sticky;
+        top: 0;
+        z-index: 1;
+    }
+
+    .data-table th {
+        padding: 8px 6px;
+        text-align: center;
+        font-weight: bold;
+        border-bottom: 2px solid #d0d0d0;
+        color: #000;
+        white-space: nowrap;
+    }
+
+    .data-table td {
+        padding: 7px 6px;
+        border-bottom: 1px solid #e8e8e8;
+        text-align: center;
+        white-space: nowrap;
+    }
+
+    .data-table tbody tr:nth-child(even) { background: #faf8f5; }
+    .data-table tbody tr:hover           { background: #e8f4ff; cursor: pointer; }
+    .data-table tbody tr.selected-row    { background: #cce5ff; }
+
+    .call-row  { color: #155724; }
+    .put-row   { color: #721c24; }
+
+    .sum-bar {
+        display: flex;
+        gap: 24px;
+        padding: 10px 14px;
+        border-top: 2px solid #d0d0d0;
+        background: #f9f9f9;
+        font-size: 12px;
+        font-weight: bold;
+    }
+
+    .sum-call { color: #155724; }
+    .sum-put  { color: #721c24; }
+
+    .symbol-select {
+        width: 160px;
+        font-size: 13px;
+        padding: 4px 6px;
+        border: 1px solid #d0d0d0;
+        border-radius: 3px;
+        background: white;
+    }
+
+    .empty-hint {
+        padding: 24px;
+        text-align: center;
+        color: #888;
+        font-size: 13px;
+    }
+</style>
+
+<div class="rec-container">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0" style="color:black">💡 Recommendations</h3>
+        <div class="d-flex align-items-center gap-3">
+            <select class="symbol-select" value="@selectedSymbol" @onchange="OnSymbolChanged">
+                <option value="">All Symbols</option>
+                @foreach (var sym in availableSymbols)
+                {
+                    <option value="@sym" selected="@(sym == selectedSymbol)">@sym</option>
+                }
+            </select>
+            <button class="btn btn-primary btn-sm" @onclick="LoadRecommendations" disabled="@isLoadingRec">
+                @if (isLoadingRec)
+                {
+                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                    <span>Loading...</span>
+                }
+                else
+                {
+                    <span>🔄 Refresh</span>
+                }
+            </button>
+        </div>
+    </div>
+
+    <div class="rec-layout">
+
+        <!-- LEFT: Recommendations list -->
+        <div class="panel-card">
+            <div class="panel-header">
+                <span>Recommended Options (@recommendations.Count)</span>
+                <span style="font-size:10px; font-weight:normal; color:#666;">Click a row to see details →</span>
+            </div>
+            <div class="panel-body">
+                @if (isLoadingRec)
+                {
+                    <div class="empty-hint">Loading recommendations...</div>
+                }
+                else if (!recommendations.Any())
+                {
+                    <div class="empty-hint">No recommendations found. The WorkerService will populate this table as it detects large movements.</div>
+                }
+                else
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>SYMBOL</th>
+                                <th>TYPE</th>
+                                <th>STRIKE</th>
+                                <th>MID $</th>
+                                <th>DELTA</th>
+                                <th>EXP DATE</th>
+                                <th>RELATED</th>
+                                <th>UPDATED</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var rec in recommendations)
+                            {
+                                <tr class="@(selectedRec?.Id == rec.Id ? "selected-row" : "")"
+                                    @onclick="() => SelectRecommendation(rec)">
+                                    <td>@rec.UnderlyingSymbol</td>
+                                    <td class="@(rec.PutCall == "CALL" ? "call-row" : "put-row")">@rec.PutCall</td>
+                                    <td>@rec.StrikePrice.ToString("N2")</td>
+                                    <td>@rec.MidPrice.ToString("N2")</td>
+                                    <td>@rec.Delta.ToString("F3")</td>
+                                    <td>@rec.ExpirationDate.ToString("yyyy-MM-dd")</td>
+                                    <td style="font-size:10px; max-width:120px; overflow:hidden; text-overflow:ellipsis;">@rec.RelatedOptionSymbol</td>
+                                    <td style="font-size:10px;">@rec.CreateDateTimeUtc.ToString("MM-dd HH:mm")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+        </div>
+
+        <!-- RIGHT: Details panel -->
+        <div class="panel-card">
+            <div class="panel-header">
+                <span>
+                    @if (selectedRec != null)
+                    {
+                        <span>Whale Activity near @selectedRec.ExpirationDate.ToString("yyyy-MM-dd") (@selectedRec.UnderlyingSymbol ±7 days)</span>
+                    }
+                    else
+                    {
+                        <span>Details — select a recommendation</span>
+                    }
+                </span>
+            </div>
+            <div class="panel-body">
+                @if (isLoadingDetails)
+                {
+                    <div class="empty-hint">Loading details...</div>
+                }
+                else if (selectedRec == null)
+                {
+                    <div class="empty-hint">Click a recommendation on the left to see the whale trades that triggered it.</div>
+                }
+                else if (!detailRows.Any())
+                {
+                    <div class="empty-hint">No whale-movement history found near this expiration date.</div>
+                }
+                else
+                {
+                    <!-- CALL table -->
+                    var callRows = detailRows.Where(r => r.PutCall == "CALL").ToList();
+                    var putRows  = detailRows.Where(r => r.PutCall == "PUT").ToList();
+
+                    @if (callRows.Any())
+                    {
+                        <div style="padding: 6px 14px 2px; font-size: 11px; font-weight:bold; color:#155724; background:#d4edda; border-bottom:1px solid #c3e6cb;">
+                            CALL — @callRows.Count rows
+                        </div>
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>OPTION SYMBOL</th>
+                                    <th>STRIKE</th>
+                                    <th>EXP</th>
+                                    <th>AMT TRADED</th>
+                                    <th>VOL CHG</th>
+                                    <th>TRADE TYPE</th>
+                                    <th>TIME (PT)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in callRows)
+                                {
+                                    <tr class="call-row">
+                                        <td>@row.OptionSymbol</td>
+                                        <td>@row.StrikePrice.ToString("N2")</td>
+                                        <td>@row.ExpirationDate.ToString("yyyy-MM-dd")</td>
+                                        <td>@FormatAmount(row.AmtTraded)</td>
+                                        <td>@row.VolumeChange.ToString("N0")</td>
+                                        <td>@row.TradeType</td>
+                                        <td>@row.CreateDateTimePST.ToString("MM-dd HH:mm")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+
+                    @if (putRows.Any())
+                    {
+                        <div style="padding: 6px 14px 2px; font-size: 11px; font-weight:bold; color:#721c24; background:#f8d7da; border-bottom:1px solid #f5c6cb; border-top: 2px solid #d0d0d0; margin-top: 4px;">
+                            PUT — @putRows.Count rows
+                        </div>
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>OPTION SYMBOL</th>
+                                    <th>STRIKE</th>
+                                    <th>EXP</th>
+                                    <th>AMT TRADED</th>
+                                    <th>VOL CHG</th>
+                                    <th>TRADE TYPE</th>
+                                    <th>TIME (PT)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in putRows)
+                                {
+                                    <tr class="put-row">
+                                        <td>@row.OptionSymbol</td>
+                                        <td>@row.StrikePrice.ToString("N2")</td>
+                                        <td>@row.ExpirationDate.ToString("yyyy-MM-dd")</td>
+                                        <td>@FormatAmount(row.AmtTraded)</td>
+                                        <td>@row.VolumeChange.ToString("N0")</td>
+                                        <td>@row.TradeType</td>
+                                        <td>@row.CreateDateTimePST.ToString("MM-dd HH:mm")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                }
+            </div>
+
+            <!-- Sum bar -->
+            @if (selectedRec != null && detailRows.Any())
+            {
+                <div class="sum-bar">
+                    <span class="sum-call">CALL Total: @FormatAmount(detailRows.Where(r => r.PutCall == "CALL").Sum(r => r.AmtTraded))</span>
+                    <span class="sum-put">PUT Total: @FormatAmount(detailRows.Where(r => r.PutCall == "PUT").Sum(r => r.AmtTraded))</span>
+                </div>
+            }
+        </div>
+
+    </div>
+</div>
+
+@code {
+    private List<RecommendedOption> recommendations = new();
+    private List<OptionContractHistory> detailRows = new();
+    private RecommendedOption? selectedRec = null;
+    private List<string> availableSymbols = new();
+    private string selectedSymbol = "";
+    private bool isLoadingRec = false;
+    private bool isLoadingDetails = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            availableSymbols = await DataService.GetRecommendedUnderlyingSymbolsAsync();
+        }
+        catch { }
+        await LoadRecommendations();
+    }
+
+    private async Task OnSymbolChanged(ChangeEventArgs e)
+    {
+        selectedSymbol = e.Value?.ToString() ?? "";
+        selectedRec = null;
+        detailRows.Clear();
+        await LoadRecommendations();
+    }
+
+    private async Task LoadRecommendations()
+    {
+        isLoadingRec = true;
+        StateHasChanged();
+        try
+        {
+            var sym = string.IsNullOrEmpty(selectedSymbol) ? null : selectedSymbol;
+            recommendations = await DataService.GetRecommendedOptionsAsync(sym);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading recommendations: {ex.Message}");
+        }
+        finally
+        {
+            isLoadingRec = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SelectRecommendation(RecommendedOption rec)
+    {
+        selectedRec = rec;
+        isLoadingDetails = true;
+        detailRows.Clear();
+        StateHasChanged();
+        try
+        {
+            detailRows = await DataService.GetRecommendationDetailsAsync(rec.UnderlyingSymbol, rec.ExpirationDate);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading details: {ex.Message}");
+        }
+        finally
+        {
+            isLoadingDetails = false;
+            StateHasChanged();
+        }
+    }
+
+    private string FormatAmount(decimal amt) => amt switch
+    {
+        >= 1_000_000_000 => $"${amt / 1_000_000_000:F2}B",
+        >= 1_000_000     => $"${amt / 1_000_000:F2}M",
+        >= 1_000         => $"${amt / 1_000:F1}K",
+        _                => $"${amt:F0}"
+    };
+}
