@@ -265,7 +265,7 @@ namespace StockWatch.WorkerService.Services
                                     new
                                     {
                                         os = c.symbol,
-                                        us = rootSymbol, // Underlying Ticker
+                                        us = rootSymbol,
                                         sp = c.strikePrice,
                                         b = c.bid,
                                         a = c.ask,
@@ -278,6 +278,89 @@ namespace StockWatch.WorkerService.Services
                                         pc = c.putCall,
                                         up = underlyingPrice
                                     }, trans);
+
+                        // 4. Recommendation logic:
+                        //    If this contract meets cheap long-dated criteria AND the underlying
+                        //    has a watched option whose expiry is within ±7 days of this contract,
+                        //    upsert it into RECOMMENDED_OPTIONS.
+                        //
+                        //    Criteria:
+                        //      - midpoint price (bid+ask)/2 < 100
+                        //      - delta > 0.3
+                        //      - expiration > today + 9 months
+                        var midPrice = (c.bid + c.ask) / 2m;
+                        var expirationDateStr = dateEntry.Key.Split(':')[0]; // "yyyy-MM-dd"
+                        if (DateTime.TryParse(expirationDateStr, out var expirationDate)
+                            && midPrice < 100m
+                            && c.delta > 0.3m
+                            && expirationDate > DateTime.UtcNow.Date.AddMonths(9))
+                        {
+                            await conn.ExecuteAsync(@"
+                                -- Find a watched option for the same underlying whose expiry is within ±7 days
+                                DECLARE @RelatedSymbol VARCHAR(50);
+                                SELECT TOP 1 @RelatedSymbol = wos.OPTION_SYMBOL
+                                FROM WATCHED_OPTION_SYMBOL wos
+                                INNER JOIN OPTION_EXPIRATION_MAP oem ON oem.OPTION_SYMBOL = wos.OPTION_SYMBOL
+                                WHERE LEFT(wos.OPTION_SYMBOL, LEN(@us)) = @us
+                                  AND ABS(DATEDIFF(DAY, oem.EXPIRATION_DATE, @expDate)) <= 7
+                                ORDER BY ABS(DATEDIFF(DAY, oem.EXPIRATION_DATE, @expDate));
+
+                                IF @RelatedSymbol IS NOT NULL
+                                BEGIN
+                                    -- Upsert: update if already recommended today, insert otherwise
+                                    IF EXISTS (
+                                        SELECT 1 FROM RECOMMENDED_OPTIONS
+                                        WHERE OPTION_SYMBOL = @os
+                                          AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE)
+                                    )
+                                    BEGIN
+                                        UPDATE RECOMMENDED_OPTIONS
+                                        SET BID = @b, ASK = @a, LAST_PRICE = @lp,
+                                            TOTAL_VOLUME = @vol, OPEN_INTEREST = @oi,
+                                            VOLATILITY = @volat, DELTA = @d,
+                                            VOLUME_CHANGE = @vChange,
+                                            UNDERLYING_PRICE = @up,
+                                            RELATED_OPTION_SYMBOL = @RelatedSymbol,
+                                            CREATE_DATETIME_UTC = GETUTCDATE()
+                                        WHERE OPTION_SYMBOL = @os
+                                          AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE);
+                                    END
+                                    ELSE
+                                    BEGIN
+                                        INSERT INTO RECOMMENDED_OPTIONS (
+                                            OPTION_SYMBOL, UNDERLYING_SYMBOL, BID, ASK, LAST_PRICE,
+                                            TOTAL_VOLUME, OPEN_INTEREST, VOLATILITY, DELTA,
+                                            STRIKE_PRICE, VOLUME_CHANGE, PUT_CALL,
+                                            UNDERLYING_PRICE, EXPIRATION_DATE,
+                                            RELATED_OPTION_SYMBOL, CREATE_DATETIME_UTC
+                                        )
+                                        VALUES (
+                                            @os, @us, @b, @a, @lp,
+                                            @vol, @oi, @volat, @d,
+                                            @sp, @vChange, @pc,
+                                            @up, @expDate,
+                                            @RelatedSymbol, GETUTCDATE()
+                                        );
+                                    END
+                                END",
+                                new
+                                {
+                                    os = c.symbol,
+                                    us = rootSymbol,
+                                    b = c.bid,
+                                    a = c.ask,
+                                    lp = c.last,
+                                    vol = c.totalVolume,
+                                    oi = c.openInterest,
+                                    volat = c.volatility,
+                                    d = c.delta,
+                                    sp = c.strikePrice,
+                                    vChange = actualVolumeChange,
+                                    pc = c.putCall,
+                                    up = underlyingPrice,
+                                    expDate = expirationDate
+                                }, trans);
+                        }
 
                     }
                 }
