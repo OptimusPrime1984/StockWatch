@@ -382,10 +382,11 @@ namespace StockWatch.WorkerService.Services
             // Fall back to TOS_ACCT_SETTINGS if not in config
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
             {
-                var tos = await conn.QueryFirstOrDefaultAsync<(string ClientId, string ClientSecret)>(
+                var tos = await conn.QueryFirstOrDefaultAsync(
                     "SELECT TOP 1 SCHWAB_CLIENT_ID AS ClientId, SCHWAB_CLIENT_SECRET AS ClientSecret FROM TOS_ACCT_SETTINGS");
-                clientId = tos.ClientId;
-                clientSecret = tos.ClientSecret;
+                clientId = (string)tos?.ClientId;
+                clientSecret = (string)tos?.ClientSecret;
+                _logger.LogInformation($"Loaded credentials from TOS_ACCT_SETTINGS: ClientId={(string.IsNullOrEmpty(clientId) ? "EMPTY" : clientId[..Math.Min(8, clientId.Length)] + "...")}");
             }
 
             if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
@@ -409,13 +410,14 @@ namespace StockWatch.WorkerService.Services
             var authInfo = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{clientId}:{clientSecret}"));
             var request = new HttpRequestMessage(HttpMethod.Post, "https://api.schwab.com/v1/oauth/token");
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authInfo);
+            request.Headers.Add("Accept-Encoding", "identity"); // disable gzip so error body is readable
             request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 { "grant_type", "refresh_token" },
                 { "refresh_token", refreshToken }
             });
 
-            var response = await _httpClient.SendAsync(request);
+            var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead);
             if (response.IsSuccessStatusCode)
             {
                 var tokens = await response.Content.ReadFromJsonAsync<SchwabTokenResponse>();
