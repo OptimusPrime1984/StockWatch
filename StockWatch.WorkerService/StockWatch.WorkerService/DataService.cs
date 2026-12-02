@@ -235,7 +235,8 @@ namespace StockWatch.WorkerService.Services
                         Math.Abs((x.ExpirationDate.Date - trigger).TotalDays) <= 7
                         && (x.Contract.bid + x.Contract.ask) / 2m < 100m
                         && x.Contract.delta > 0.3m
-                        && x.ExpirationDate > DateTime.UtcNow.Date.AddMonths(9))
+                        && x.ExpirationDate > DateTime.UtcNow.Date.AddMonths(9)
+                        && x.ExpirationDate < DateTime.UtcNow.Date.AddMonths(12))
                     .ToList();
 
                 if (!candidates.Any()) continue;
