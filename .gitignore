@@ -1,0 +1,26 @@
+# Build output
+bin/
+obj/
+
+# User-specific settings
+*.user
+*.suo
+.vs/
+appsettings.local.json
+appsettings.Local.json
+
+# Logs
+logs/
+*.log
+*.txt
+
+# NuGet
+*.nupkg
+packages/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Reference folder (local only)
+Reference/
