@@ -2,7 +2,7 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using StockWatch.WorkerService.Models;
+using StockWatch.Shared.Models;
 using System.Net.Http;
 
 namespace StockWatch.WorkerService.Services

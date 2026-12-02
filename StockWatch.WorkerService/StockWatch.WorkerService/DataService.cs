@@ -22,7 +22,6 @@ namespace StockWatch.WorkerService.Services
         private readonly HttpClient _httpClient;
         private readonly IConfiguration _config;
         private readonly IPushNotificationService _pushService;
-        private TickerConfig _adminConfig;
         private int _tokenIndex = 0;
 
         public DataService(ILogger<DataService> logger, IHttpClientFactory httpClientFactory, IConfiguration config, IPushNotificationService pushService)
