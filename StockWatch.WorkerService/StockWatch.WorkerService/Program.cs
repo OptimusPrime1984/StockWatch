@@ -4,6 +4,10 @@ using Microsoft.Extensions.Hosting;
 using StockWatch.WorkerService;
 using StockWatch.WorkerService.Services;
 using Serilog;
+using System.Text;
+
+// Fix Chinese character display in Windows console
+Console.OutputEncoding = Encoding.UTF8;
 
 // 获取 .exe 所在的真正目录
 var baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
