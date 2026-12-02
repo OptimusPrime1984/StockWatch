@@ -387,11 +387,23 @@ namespace StockWatch.WorkerService.Services
 
         private async Task<bool> ManualRefreshToken(SqlConnection conn, ApiSetting apiSetting)
         {
-            //string clientId = Environment.GetEnvironmentVariable("SchwabClientId");
-            //string clientSecret = Environment.GetEnvironmentVariable("SchwabClientSecret");
-
             var clientId = _config.GetValue<string>("Config:SchwabClientId");
             var clientSecret = _config.GetValue<string>("Config:SchwabClientSecret");
+
+            // Fall back to reading credentials from TOS_ACCT_SETTINGS if not in config
+            if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
+            {
+                var tos = await conn.QueryFirstOrDefaultAsync<(string ClientId, string ClientSecret)>(
+                    "SELECT TOP 1 SCHWAB_CLIENT_ID AS ClientId, SCHWAB_CLIENT_SECRET AS ClientSecret FROM TOS_ACCT_SETTINGS");
+                clientId = tos.ClientId;
+                clientSecret = tos.ClientSecret;
+            }
+
+            if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
+            {
+                _logger.LogError("Schwab Client ID or Secret not found in config or database.");
+                return false;
+            }
 
             var refreshToken = await conn.QueryFirstOrDefaultAsync<string>(
                 "SELECT [REFRESH_TOKEN] FROM API_SETTINGS WHERE API_ID = " + apiSetting.API_ID.ToString());
