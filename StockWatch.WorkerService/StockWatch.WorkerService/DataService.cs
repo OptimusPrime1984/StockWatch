@@ -125,20 +125,15 @@ namespace StockWatch.WorkerService.Services
 
         private async Task ProcessAndSave(OptionChainResponse data, string rootSymbol, SqlConnection conn, TickerConfig tickerConfig)
         {
-            // 这里包含了你原本 Azure Function 里的 Map 解析和 SQL MERGE 逻辑
-            // 为了简洁，我假设你保留了 Map 结构解析 (CallMap, PutMap)
             int threshold = _config.GetValue<int>("Config:VolumeThreshold", 500);
-
-            // 提取正股价格，如果 API 没返回则默认为 0
             double underlyingPrice = data.underlyingPrice;
 
+            // 1. Write to PROD (primary connection, already open)
             using var trans = conn.BeginTransaction();
             try
             {
-                // 合并处理 Call 和 Put
                 await SaveMapToDb(data.callExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig);
                 await SaveMapToDb(data.putExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig);
-
                 await trans.CommitAsync();
             }
             catch (Exception ex)
@@ -146,6 +141,28 @@ namespace StockWatch.WorkerService.Services
                 await trans.RollbackAsync();
                 _logger.LogError($"数据库写入失败 ({rootSymbol}): {ex.Message}");
                 await _pushService.SendAsync("SYSTEM", $"数据库写入失败 ({rootSymbol}): {ex.Message}");
+                return; // Don't attempt DEV write if PROD failed
+            }
+
+            // 2. Mirror to DEV if DevSqlConnectionString is configured (remove to disable)
+            var devConnStr = _config.GetValue<string>("Config:DevSqlConnectionString");
+            if (!string.IsNullOrWhiteSpace(devConnStr))
+            {
+                try
+                {
+                    using var devConn = new SqlConnection(devConnStr);
+                    await devConn.OpenAsync();
+                    using var devTrans = devConn.BeginTransaction();
+                    await SaveMapToDb(data.callExpDateMap, rootSymbol, devConn, devTrans, threshold, underlyingPrice, tickerConfig);
+                    await SaveMapToDb(data.putExpDateMap, rootSymbol, devConn, devTrans, threshold, underlyingPrice, tickerConfig);
+                    await devTrans.CommitAsync();
+                    _logger.LogInformation($"[DEV] Mirrored {rootSymbol} to DEV database.");
+                }
+                catch (Exception ex)
+                {
+                    // DEV failure must never affect PROD — just log it
+                    _logger.LogWarning($"[DEV] Mirror write failed for {rootSymbol}: {ex.Message}");
+                }
             }
         }
 
