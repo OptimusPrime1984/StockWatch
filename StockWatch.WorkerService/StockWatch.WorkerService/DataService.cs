@@ -146,12 +146,13 @@ namespace StockWatch.WorkerService.Services
             int threshold = _config.GetValue<int>("Config:VolumeThreshold", 500);
             double underlyingPrice = data.underlyingPrice;
 
-            // 1. Write to primary DB
+            // 1. Write to primary DB, get back large-movement contracts
+            List<(string Symbol, int VolChange, DateTime ExpirationDate)> bigMovements = new();
             using var trans = conn.BeginTransaction();
             try
             {
-                await SaveMapToDb(data.callExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig);
-                await SaveMapToDb(data.putExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig);
+                bigMovements.AddRange(await SaveMapToDb(data.callExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig));
+                bigMovements.AddRange(await SaveMapToDb(data.putExpDateMap, rootSymbol, conn, trans, threshold, underlyingPrice, tickerConfig));
                 await trans.CommitAsync();
             }
             catch (Exception ex)
@@ -162,7 +163,13 @@ namespace StockWatch.WorkerService.Services
                 return;
             }
 
-            // 2. Mirror to DEV if DevSqlConnectionString is configured
+            // 2. Recommendation logic — only triggered by actual big movements this cycle
+            if (bigMovements.Any())
+            {
+                await ProcessRecommendations(data, rootSymbol, bigMovements, conn, underlyingPrice);
+            }
+
+            // 3. Mirror to DEV if DevSqlConnectionString is configured
             var devConnStr = _config.GetValue<string>("Config:DevSqlConnectionString");
             if (!string.IsNullOrWhiteSpace(devConnStr))
             {
@@ -183,12 +190,132 @@ namespace StockWatch.WorkerService.Services
             }
         }
 
-        private async Task SaveMapToDb(Dictionary<string, Dictionary<string, List<OptionContract>>> map, string rootSymbol, SqlConnection conn, SqlTransaction trans, int threshold, double underlyingPrice, TickerConfig tickerConfig)
+        // For each big movement detected this cycle, scan the full option chain
+        // for cheap long-dated contracts near that expiration and upsert into RECOMMENDED_OPTIONS.
+        private async Task ProcessRecommendations(
+            OptionChainResponse data,
+            string rootSymbol,
+            List<(string Symbol, int VolChange, DateTime ExpirationDate)> bigMovements,
+            SqlConnection conn,
+            double underlyingPrice)
         {
-            if (map == null) return;
+            // Get the distinct expiration dates that had big movements
+            var triggerDates = bigMovements
+                .Select(m => m.ExpirationDate.Date)
+                .Distinct()
+                .ToList();
+
+            // Flatten all contracts from this cycle's full option chain
+            var allContracts = data.callExpDateMap
+                .Concat(data.putExpDateMap)
+                .SelectMany(dateEntry => dateEntry.Value
+                    .SelectMany(strikeEntry => strikeEntry.Value
+                        .Select(c => new
+                        {
+                            Contract = c,
+                            ExpirationDateStr = dateEntry.Key.Split(':')[0]
+                        })))
+                .Where(x => DateTime.TryParse(x.ExpirationDateStr, out _))
+                .Select(x => new
+                {
+                    x.Contract,
+                    ExpirationDate = DateTime.Parse(x.ExpirationDateStr)
+                })
+                .ToList();
+
+            foreach (var trigger in triggerDates)
+            {
+                // Find the big movement contract symbol for this date
+                var relatedSymbol = bigMovements
+                    .First(m => m.ExpirationDate.Date == trigger).Symbol;
+
+                // Find cheap long-dated contracts near this trigger date
+                var candidates = allContracts
+                    .Where(x =>
+                        Math.Abs((x.ExpirationDate.Date - trigger).TotalDays) <= 7
+                        && (x.Contract.bid + x.Contract.ask) / 2m < 100m
+                        && x.Contract.delta > 0.3m
+                        && x.ExpirationDate > DateTime.UtcNow.Date.AddMonths(9))
+                    .ToList();
+
+                if (!candidates.Any()) continue;
+
+                _logger.LogInformation($"[REC] {rootSymbol} trigger {trigger:yyyy-MM-dd}: {candidates.Count} recommendation candidates found.");
+
+                foreach (var candidate in candidates)
+                {
+                    var c = candidate.Contract;
+                    try
+                    {
+                        await conn.ExecuteAsync(@"
+                            IF EXISTS (
+                                SELECT 1 FROM RECOMMENDED_OPTIONS
+                                WHERE OPTION_SYMBOL = @os
+                                  AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE)
+                            )
+                            BEGIN
+                                UPDATE RECOMMENDED_OPTIONS
+                                SET BID = @b, ASK = @a, LAST_PRICE = @lp,
+                                    TOTAL_VOLUME = @vol, OPEN_INTEREST = @oi,
+                                    VOLATILITY = @volat, DELTA = @d,
+                                    UNDERLYING_PRICE = @up,
+                                    RELATED_OPTION_SYMBOL = @related,
+                                    CREATE_DATETIME_UTC = GETUTCDATE()
+                                WHERE OPTION_SYMBOL = @os
+                                  AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE);
+                            END
+                            ELSE
+                            BEGIN
+                                INSERT INTO RECOMMENDED_OPTIONS (
+                                    OPTION_SYMBOL, UNDERLYING_SYMBOL, BID, ASK, LAST_PRICE,
+                                    TOTAL_VOLUME, OPEN_INTEREST, VOLATILITY, DELTA,
+                                    STRIKE_PRICE, VOLUME_CHANGE, PUT_CALL,
+                                    UNDERLYING_PRICE, EXPIRATION_DATE,
+                                    RELATED_OPTION_SYMBOL, CREATE_DATETIME_UTC
+                                )
+                                VALUES (
+                                    @os, @us, @b, @a, @lp,
+                                    @vol, @oi, @volat, @d,
+                                    @sp, 0, @pc,
+                                    @up, @expDate,
+                                    @related, GETUTCDATE()
+                                );
+                            END",
+                            new
+                            {
+                                os = c.symbol,
+                                us = rootSymbol,
+                                b = c.bid,
+                                a = c.ask,
+                                lp = c.last,
+                                vol = c.totalVolume,
+                                oi = c.openInterest,
+                                volat = c.volatility,
+                                d = c.delta,
+                                sp = c.strikePrice,
+                                pc = c.putCall,
+                                up = underlyingPrice,
+                                expDate = candidate.ExpirationDate,
+                                related = relatedSymbol
+                            });
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning($"[REC] Failed to upsert recommendation {c.symbol}: {ex.Message}");
+                    }
+                }
+            }
+        }
+
+        private async Task<List<(string Symbol, int VolChange, DateTime ExpirationDate)>> SaveMapToDb(
+            Dictionary<string, Dictionary<string, List<OptionContract>>> map,
+            string rootSymbol, SqlConnection conn, SqlTransaction trans,
+            int threshold, double underlyingPrice, TickerConfig tickerConfig)
+        {
+            if (map == null) return new();
 
             var allContracts = map.SelectMany(d => d.Value.SelectMany(s => s.Value)).ToList();
-            if (!allContracts.Any()) return;
+            if (!allContracts.Any()) return new();
 
             var dt = new DataTable();
             dt.Columns.Add("os", typeof(string)); dt.Columns.Add("us", typeof(string));
@@ -261,8 +388,10 @@ namespace StockWatch.WorkerService.Services
                 new { tvp = dt.AsTableValuedParameter("dbo.OptionUpdateType"), threshold, up = (decimal)underlyingPrice },
                 trans)).ToDictionary(x => x.Symbol, x => x.VolChange);
 
-            // Push alerts and handle recommendation logic per contract
+            // Push alerts for large movements
             var pushTasks = new List<Task>();
+            var bigMovements = new List<(string Symbol, int VolChange, DateTime ExpirationDate)>();
+
             foreach (var dateEntry in map)
             {
                 var expirationDateStr = dateEntry.Key.Split(':')[0];
@@ -272,7 +401,6 @@ namespace StockWatch.WorkerService.Services
                 {
                     foreach (var c in strikeEntry.Value)
                     {
-                        // Alert for large movements
                         if (results.TryGetValue(c.symbol, out int vChange))
                         {
                             decimal dollarChangeDecimal = vChange * (c.bid + c.ask) / 2m * 100m;
@@ -280,86 +408,17 @@ namespace StockWatch.WorkerService.Services
                             if (dollarChange >= (double)threshold)
                             {
                                 pushTasks.Add(SendAlert(c, vChange, dollarChange, rootSymbol, underlyingPrice, tickerConfig));
+                                // Record this as a big movement trigger for recommendation logic
+                                if (expirationDate != default)
+                                    bigMovements.Add((c.symbol, vChange, expirationDate));
                             }
-                        }
-
-                        // Recommendation logic:
-                        // (bid+ask)/2 < 100, delta > 0.3, expiration > today + 9 months
-                        var midPrice = (c.bid + c.ask) / 2m;
-                        if (expirationDate != default
-                            && midPrice < 100m
-                            && c.delta > 0.3m
-                            && expirationDate > DateTime.UtcNow.Date.AddMonths(9))
-                        {
-                            await conn.ExecuteAsync(@"
-                                DECLARE @RelatedSymbol VARCHAR(50);
-                                SELECT TOP 1 @RelatedSymbol = wos.OPTION_SYMBOL
-                                FROM WATCHED_OPTION_SYMBOL wos
-                                INNER JOIN OPTION_EXPIRATION_MAP oem ON oem.OPTION_SYMBOL = wos.OPTION_SYMBOL
-                                WHERE LEFT(wos.OPTION_SYMBOL, LEN(@us)) = @us
-                                  AND ABS(DATEDIFF(DAY, oem.EXPIRATION_DATE, @expDate)) <= 7
-                                ORDER BY ABS(DATEDIFF(DAY, oem.EXPIRATION_DATE, @expDate));
-
-                                IF @RelatedSymbol IS NOT NULL
-                                BEGIN
-                                    IF EXISTS (
-                                        SELECT 1 FROM RECOMMENDED_OPTIONS
-                                        WHERE OPTION_SYMBOL = @os
-                                          AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE)
-                                    )
-                                    BEGIN
-                                        UPDATE RECOMMENDED_OPTIONS
-                                        SET BID = @b, ASK = @a, LAST_PRICE = @lp,
-                                            TOTAL_VOLUME = @vol, OPEN_INTEREST = @oi,
-                                            VOLATILITY = @volat, DELTA = @d,
-                                            VOLUME_CHANGE = @vChange,
-                                            UNDERLYING_PRICE = @up,
-                                            RELATED_OPTION_SYMBOL = @RelatedSymbol,
-                                            CREATE_DATETIME_UTC = GETUTCDATE()
-                                        WHERE OPTION_SYMBOL = @os
-                                          AND CAST(CREATE_DATETIME_UTC AS DATE) = CAST(GETUTCDATE() AS DATE);
-                                    END
-                                    ELSE
-                                    BEGIN
-                                        INSERT INTO RECOMMENDED_OPTIONS (
-                                            OPTION_SYMBOL, UNDERLYING_SYMBOL, BID, ASK, LAST_PRICE,
-                                            TOTAL_VOLUME, OPEN_INTEREST, VOLATILITY, DELTA,
-                                            STRIKE_PRICE, VOLUME_CHANGE, PUT_CALL,
-                                            UNDERLYING_PRICE, EXPIRATION_DATE,
-                                            RELATED_OPTION_SYMBOL, CREATE_DATETIME_UTC
-                                        )
-                                        VALUES (
-                                            @os, @us, @b, @a, @lp,
-                                            @vol, @oi, @volat, @d,
-                                            @sp, @vChange, @pc,
-                                            @up, @expDate,
-                                            @RelatedSymbol, GETUTCDATE()
-                                        );
-                                    END
-                                END",
-                                new
-                                {
-                                    os = c.symbol,
-                                    us = rootSymbol,
-                                    b = c.bid,
-                                    a = c.ask,
-                                    lp = c.last,
-                                    vol = c.totalVolume,
-                                    oi = c.openInterest,
-                                    volat = c.volatility,
-                                    d = c.delta,
-                                    sp = c.strikePrice,
-                                    vChange = results.TryGetValue(c.symbol, out int vc) ? vc : 0,
-                                    pc = c.putCall,
-                                    up = underlyingPrice,
-                                    expDate = expirationDate
-                                }, trans);
                         }
                     }
                 }
             }
 
             await Task.WhenAll(pushTasks);
+            return bigMovements;
         }
 
         private async Task SendAlert(OptionContract c, int volumeChange, double dollarChange, string rootSymbol, double underlyingPrice, TickerConfig tickerConfig)
