@@ -1,0 +1,22 @@
+## [Visual Studio]
+.vs/
+[Bb]in/
+[Ob]j/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## [.NET Core]
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+## [Sensitive Info - CRITICAL]
+# 忽略包含真实密码的本地配置文件
+appsettings.local.json
+secrets.json
+
+## [Operating System]
+[Dd]s_[Ss]tore
+Thumbs.db

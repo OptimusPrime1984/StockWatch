@@ -1,0 +1,11 @@
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\bin\Debug\net8.0\StockWatch.Shared.deps.json
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\bin\Debug\net8.0\StockWatch.Shared.dll
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\bin\Debug\net8.0\StockWatch.Shared.pdb
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.AssemblyInfoInputs.cache
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.AssemblyInfo.cs
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.csproj.CoreCompileInputs.cache
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.dll
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\refint\StockWatch.Shared.dll
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\StockWatch.Shared.pdb
+C:\Users\MSI\source\repos\StockWatch.Shared\StockWatch.Shared\obj\Debug\net8.0\ref\StockWatch.Shared.dll

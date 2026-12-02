@@ -1,0 +1,1073 @@
+@page "/history-view"
+@using Microsoft.AspNetCore.Authorization
+@using StockWatch.Shared.Models
+@using StockWatch.Dashboard.Services
+@inject PortfolioService DataService
+@attribute [Authorize]
+@implements IDisposable
+
+<PageTitle>History View - StockWatch</PageTitle>
+
+<style>
+    .history-container {
+        background-color: #f5f5f5;
+        min-height: 100vh;
+        padding: 20px;
+    }
+
+    .history-layout {
+        display: grid;
+        grid-template-columns: 180px 1fr;
+        gap: 20px;
+    }
+
+    @@media (max-width: 768px) {
+        .history-container {
+            padding: 10px;
+        }
+
+        .history-layout {
+            display: block;
+        }
+
+        .slicer-panel {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 5px;
+            margin-bottom: 10px;
+        }
+
+        .main-panel {
+            display: block;
+        }
+    }
+
+    .slicer-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 15px;
+        height: 100%;
+    }
+
+    @@media (max-width: 768px) {
+        .slicer-panel {
+            flex-direction: row;
+            height: auto;
+            gap: 5px;
+            padding: 0;
+            margin-bottom: 10px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .slicer-card {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+            .slicer-card.expiration,
+            .slicer-card.put-call {
+                max-height: 140px;
+            }
+
+            .slicer-card.expiration {
+                flex: 1;
+            }
+
+            .slicer-card.put-call {
+                flex: 1;
+            }
+
+        .slicer-header {
+            font-size: 9px;
+            padding: 6px 8px;
+        }
+
+        .slicer-content {
+            padding: 4px;
+        }
+
+        .slicer-item {
+            padding: 2px 0;
+        }
+
+            .slicer-item input[type="checkbox"] {
+                width: 14px;
+                height: 14px;
+                margin-right: 4px;
+            }
+
+            .slicer-item label {
+                font-size: 10px;
+            }
+    }
+
+    .slicer-card {
+        background: #e8e8e8;
+        border: 1px solid #d0d0d0;
+        border-radius: 4px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        overflow: hidden;
+    }
+
+        .slicer-card.expiration {
+            flex: none;
+            height: 60vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .slicer-card.strike {
+            flex: none;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .slicer-card.put-call {
+            flex: 1;
+        }
+
+    .slicer-header {
+        background: #e8e8e8;
+        padding: 10px 12px;
+        font-weight: bold;
+        font-size: 11px;
+        text-transform: uppercase;
+        border-bottom: 1px solid #d0d0d0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        color: #000;
+    }
+
+    .slicer-content {
+        padding: 8px;
+        overflow-y: auto;
+        flex: 1;
+    }
+
+    .slicer-item {
+        display: flex;
+        align-items: center;
+        padding: 4px 0;
+        cursor: pointer;
+    }
+
+        .slicer-item input[type="checkbox"] {
+            margin-right: 8px;
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+        }
+
+        .slicer-item label {
+            cursor: pointer;
+            font-size: 13px;
+            margin: 0;
+            color: #000;
+        }
+
+    .main-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        overflow-x: hidden;
+    }
+
+    @@media (max-width: 768px) {
+        .main-panel {
+            height: auto;
+            overflow: visible;
+            gap: 10px;
+        }
+    }
+
+    .visual-card {
+        background: white;
+        border: 1px solid #d0d0d0;
+        border-radius: 4px;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+        padding: 15px;
+    }
+
+    .table-card {
+        height: 60vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .table-scroll-body {
+        flex: 1;
+        overflow-y: auto;
+        overflow-x: auto;
+        min-height: 0;
+    }
+
+    .table-footer {
+        flex-shrink: 0;
+        background: white;
+        border-top: 2px solid #333;
+    }
+
+    @@media (max-width: 768px) {
+        .table-card {
+            width: 100%;
+            height: auto;
+            max-height: 320px;
+            overflow-x: auto;
+            overflow-y: auto;
+            margin-bottom: 10px;
+        }
+
+        .data-table {
+            font-size: 9px;
+            min-width: 100%;
+        }
+
+            .data-table th,
+            .data-table td {
+                padding: 4px 2px;
+                white-space: nowrap;
+            }
+    }
+
+    .chart-card {
+        height: 60vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: white;
+        border: 1px solid #d0d0d0;
+        border-radius: 4px;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+        padding: 10px 15px;
+    }
+
+        .chart-card .chart-container {
+            overflow-x: auto;
+            overflow-y: hidden;
+        }
+
+            .chart-card .chart-container::-webkit-scrollbar {
+                height: 8px;
+            }
+
+            .chart-card .chart-container::-webkit-scrollbar-track {
+                background: #f1f1f1;
+            }
+
+            .chart-card .chart-container::-webkit-scrollbar-thumb {
+                background: #888;
+                border-radius: 4px;
+            }
+
+                .chart-card .chart-container::-webkit-scrollbar-thumb:hover {
+                    background: #555;
+                }
+
+    @@media (max-width: 768px) {
+        .chart-card {
+            width: 100%;
+            height: auto;
+            padding: 10px 5px;
+            margin-bottom: 10px;
+        }
+
+            .chart-card .chart-container {
+                overflow-x: auto;
+            }
+
+        .chart-container {
+            padding: 10px 5px 20px 35px;
+            gap: 15px;
+            width: 100%;
+        }
+
+        .chart-bars {
+            gap: 15px;
+            height: 140px;
+            width: auto;
+            justify-content: flex-start;
+        }
+
+        .chart-gridlines {
+            height: 140px;
+            left: 35px;
+            right: 5px;
+            bottom: 20px;
+        }
+
+        .bar {
+            width: 25px;
+        }
+
+        .bar-label {
+            font-size: 8px;
+            word-break: break-word;
+            max-width: 60px;
+        }
+
+        .chart-title {
+            font-size: 10px;
+            margin-top: 5px;
+        }
+
+        .gridline-label {
+            font-size: 7px;
+            left: -32px;
+        }
+
+        .chart-y-axis {
+            font-size: 8px;
+            left: 8px;
+        }
+    }
+
+    .data-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        color: #00008B;
+    }
+
+        .data-table thead {
+            background: #f0f0f0;
+            position: sticky;
+            top: 0;
+            z-index: 1;
+        }
+
+        .data-table th {
+            padding: 10px 8px;
+            text-align: center;
+            font-weight: bold;
+            border-bottom: 2px solid #d0d0d0;
+            font-size: 12px;
+            color: #000;
+        }
+
+            .data-table th.numeric {
+                text-align: center;
+            }
+
+        .data-table td {
+            padding: 8px;
+            border-bottom: 1px solid #e8e8e8;
+            text-align: center;
+        }
+
+            .data-table td.numeric {
+                text-align: center;
+            }
+
+        .data-table tbody tr:nth-child(even) {
+            background: #faf8f5;
+        }
+
+        .data-table tbody tr:hover {
+            background: #f0f0f0;
+        }
+
+        .data-table tfoot {
+            background: white;
+            font-weight: bold;
+            border-top: 2px solid #333;
+        }
+
+            .data-table tfoot td {
+                padding: 10px 8px;
+            }
+
+    .chart-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: #333;
+        margin-bottom: 10px;
+        flex-shrink: 0;
+    }
+
+    .chart-container {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        padding: 30px 60px 40px 60px;
+        position: relative;
+        min-height: 0;
+    }
+
+    .chart-y-axis {
+        position: absolute;
+        left: 20px;
+        top: 50%;
+        transform: rotate(-90deg);
+        font-size: 11px;
+        color: #666;
+        white-space: nowrap;
+    }
+
+    .chart-gridlines {
+        position: absolute;
+        left: 50px;
+        right: 20px;
+        top: 30px;
+        bottom: 40px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        pointer-events: none;
+    }
+
+    .baseline {
+        position: absolute;
+        left: 50px;
+        right: 20px;
+        top: 50%;
+        border-top: 2px solid #333;
+        pointer-events: none;
+    }
+
+    .gridline {
+        border-top: 1px solid #e8e8e8;
+        position: relative;
+    }
+
+    .gridline-label {
+        position: absolute;
+        left: -40px;
+        top: -8px;
+        font-size: 10px;
+        color: #666;
+    }
+
+    .chart-bars {
+        display: flex;
+        gap: 20px;
+        align-items: center;
+        height: 100%;
+        z-index: 1;
+        position: relative;
+        width: max-content;
+        min-width: 100%;
+    }
+
+    .bar-group {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 100%;
+    }
+
+    .bar {
+        width: 30px;
+        transition: opacity 0.2s;
+        min-height: 2px;
+        display: block;
+    }
+
+        .bar.up {
+            background: #28a745;
+        }
+
+        .bar.down {
+            background: #dc3545;
+        }
+
+        .bar:hover {
+            opacity: 0.8;
+        }
+
+    .bar-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #333;
+    }
+
+    .sort-indicator {
+        display: inline-block;
+        margin-left: 4px;
+        font-size: 10px;
+    }
+
+    .data-table th {
+        cursor: pointer;
+        user-select: none;
+    }
+
+        .data-table th:hover {
+            background: #e0e0e0;
+        }
+</style>
+
+<div class="history-container">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0" style="color:black">History View</h3>
+        <button class="btn btn-primary" @onclick="RefreshData" disabled="@isLoading">
+            @if (isLoading)
+            {
+                <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                <span>Loading...</span>
+            }
+            else
+            {
+                <span>🔄 Refresh</span>
+            }
+        </button>
+    </div>
+
+    <div class="history-layout">
+        <!-- Left Panel - Slicers -->
+        <div class="slicer-panel">
+            <!-- Underlying Symbol Slicer -->
+            <div class="slicer-card" style="flex: none;">
+                <div class="slicer-header"><span>SYMBOL</span></div>
+                <div style="padding: 8px;">
+                    <select style="width: 100%; font-size: 13px; padding: 4px; border: 1px solid #d0d0d0; border-radius: 3px; background: white;"
+                            value="@selectedSymbol" @onchange="OnSymbolChanged">
+                        @foreach (var sym in availableSymbols)
+                        {
+                            <option value="@sym" selected="@(sym == selectedSymbol)">@sym</option>
+                        }
+                    </select>
+                </div>
+            </div>
+
+            <!-- Expiration Date Slicer -->
+            <div class="slicer-card expiration">
+                <div class="slicer-header">
+                    <span>EXPIRATION_DATE</span>
+                    <span>▼</span>
+                </div>
+                <div class="slicer-content">
+                    @if (expirationDates.Any())
+                    {
+                        <div class="slicer-item">
+                            <input type="checkbox" id="exp-select-all"
+                                   checked="@(selectedExpirationDates.Count == expirationDates.Count)"
+                                   @onchange="@ToggleSelectAll" />
+                            <label for="exp-select-all" style="font-weight: bold;">Select All</label>
+                        </div>
+                        @foreach (var date in expirationDates)
+                        {
+                            <div class="slicer-item">
+                                <input type="checkbox" id="exp-@date" checked="@selectedExpirationDates.Contains(date)"
+                                       @onchange="@(() => ToggleExpirationDate(date))" />
+                                <label for="exp-@date">@date</label>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <div style="padding: 10px; color: #666;">No dates available</div>
+                    }
+                </div>
+            </div>
+
+            <!-- Strike Price Slicer -->
+            <div class="slicer-card strike" style="height: @(Math.Max(availableStrikePrices.Count * 32 + 50, 80))px;">
+                <div class="slicer-header">
+                    <span>STRIKE PRICE</span>
+                    <span>▼</span>
+                </div>
+                <div class="slicer-content">
+                    @if (availableStrikePrices.Any())
+                    {
+                        <div class="slicer-item">
+                            <input type="checkbox" id="strike-select-all"
+                                   checked="@(selectedStrikePrices.Count == availableStrikePrices.Count)"
+                                   @onchange="@ToggleSelectAllStrikes" />
+                            <label for="strike-select-all" style="font-weight: bold;">Select All</label>
+                        </div>
+                        @foreach (var strike in availableStrikePrices)
+                        {
+                            <div class="slicer-item">
+                                <input type="checkbox" id="strike-@strike" checked="@selectedStrikePrices.Contains(strike)"
+                                       @onchange="@(() => ToggleStrikePrice(strike))" />
+                                <label for="strike-@strike">@strike.ToString("N2")</label>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <div style="padding: 10px; color: #666;">Select expiration date first</div>
+                    }
+                </div>
+            </div>
+
+            <!-- Put/Call Slicer -->
+            <div class="slicer-card put-call">
+                <div class="slicer-header">
+                    <span>TYPE</span>
+                    <span>▼</span>
+                </div>
+                <div class="slicer-content">
+                    <div class="slicer-item">
+                        <input type="checkbox" id="call" checked="@selectedPutCall.Contains("CALL")"
+                               @onchange="@(() => TogglePutCall("CALL"))" />
+                        <label for="call">CALL</label>
+                    </div>
+                    <div class="slicer-item">
+                        <input type="checkbox" id="put" checked="@selectedPutCall.Contains("PUT")"
+                               @onchange="@(() => TogglePutCall("PUT"))" />
+                        <label for="put">PUT</label>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Panel - Table and Chart -->
+        <div class="main-panel">
+            <div class="visual-card table-card">
+                <div class="table-scroll-body">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 22ch;" @onclick="@(() => SortBy("OptionSymbol"))">
+                                    OPTION SYMBOL<span class="sort-indicator">@GetSortIndicator("OptionSymbol")</span>
+                                </th>
+                                <th class="numeric" style="width: 13ch;" @onclick="@(() => SortBy("StrikePrice"))">
+                                    STRIKE PRICE<span class="sort-indicator">@GetSortIndicator("StrikePrice")</span>
+                                </th>
+                                <th class="numeric" style="width:13ch;" @onclick="@(() => SortBy("LastPrice"))">
+                                    LAST
+                                    PRICE<span class="sort-indicator">@GetSortIndicator("LastPrice")</span>
+                                </th>
+                                <th style="width: 17ch;" @onclick="@(() => SortBy("ExpirationDate"))">
+                                    EXP DATE<span class="sort-indicator">@GetSortIndicator("ExpirationDate")</span>
+                                </th>
+                                <th style="width: 13ch;" @onclick="@(() => SortBy("Volatility"))">
+                                    VOLATILITY<span class="sort-indicator">@GetSortIndicator("Volatility")</span>
+                                </th>
+                                <th style="width: 15ch;">DELTA</th>
+                                <th style="width: 22ch;" @onclick="@(() => SortBy("CreateDateTimePST"))">
+                                    CREATE DATETIME
+                                    PT<span class="sort-indicator">@GetSortIndicator("CreateDateTimePST")</span>
+                                </th>
+                                <th style="width: 8ch;">TRADE DIR</th>
+                                <th class="numeric" style="width: 10ch;" @onclick="@(() => SortBy("AmtTraded"))">
+                                    AMT TRADED<span class="sort-indicator">@GetSortIndicator("AmtTraded")</span>
+                                </th>
+                                <th class="numeric" style="width: 14ch;" @onclick="@(() => SortBy("VolumeChange"))">
+                                    VOL
+                                    CHG<span class="sort-indicator">@GetSortIndicator("VolumeChange")</span>
+                                </th>
+                                <th style="width: 15ch;" @onclick="@(() => SortBy("TradeType"))">
+                                    TRADE_TYPE<span class="sort-indicator">@GetSortIndicator("TradeType")</span>
+                                </th>
+                                <th style="width: 6ch;" @onclick="@(() => SortBy("PutCall"))">
+                                    TYPE<span class="sort-indicator">@GetSortIndicator("PutCall")</span>
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (filteredData.Any())
+                            {
+                                @foreach (var row in filteredData)
+                                {
+                                    <tr>
+                                        <td>@row.OptionSymbol</td>
+                                        <td class="numeric">@row.StrikePrice.ToString("N2")</td>
+                                        <td class="numeric">@row.LastPrice.ToString("N2")</td>
+                                        <td>@row.ExpirationDate.ToString("yyyy-MM-dd")</td>
+                                        <td class="numeric">@row.Volatility.ToString("P2")</td>
+                                        <td class="numeric">@row.Delta.ToString("F2")</td>
+                                        <td>@row.CreateDateTimePST.ToString("yyyy-MM-dd HH:mm")</td>
+                                        <td>@row.TradeDirection</td>
+                                        <td class="numeric">@FormatAmount(row.AmtTraded)</td>
+                                        <td class="numeric">@row.VolumeChange</td>
+                                        <td>@row.TradeType</td>
+                                        <td>@row.PutCall</td>
+                                    </tr>
+                                }
+                            }
+                            else
+                            {
+                                <tr>
+                                    <td colspan="12" style="text-align: center; padding: 20px; color: #666;">
+                                        @if (isLoading)
+                                        {
+                                            <span>Loading data...</span>
+                                        }
+                                        else if (!allData.Any())
+                                        {
+                                            <span>No data available</span>
+                                        }
+                                        else
+                                        {
+                                            <span>No data matches the selected filters.</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <table class="data-table table-footer">
+                    <tfoot>
+                        <tr>
+                            <td colspan="6">Total</td>
+                            <td class="numeric">@FormatAmount(totalAmtTraded)</td>
+                            <td></td>
+                            <td></td>
+                            <td></td>
+                            <td></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+
+            <!-- Chart -->
+            <div class="visual-card chart-card" style="position: relative;">
+                <div style="position: absolute; top: 15px; left: 50%; transform: translateX(-50%); background: rgba(255,255,255,0.85); border: 1px solid #d0d0d0; border-radius: 4px; padding: 4px 12px; font-size: 12px; color: #333; z-index: 10; white-space: nowrap; pointer-events: none;">
+                    Bought: @FormatVolume(boughtVolume) &nbsp;|&nbsp; Sold: @FormatVolume(soldVolume)
+                </div>
+                <div style="overflow-x: auto; overflow-y: hidden; height: 100%;">
+                    @((MarkupString)BuildChartSvg())
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<OptionContractHistory> allData = new();
+    private List<OptionContractHistory> filteredData = new();
+
+    private List<string> expirationDates = new();
+    private HashSet<string> selectedExpirationDates = new();
+    private HashSet<string> selectedPutCall = new();
+    private List<decimal> availableStrikePrices = new();
+    private HashSet<decimal> selectedStrikePrices = new();
+
+    private decimal totalAmtTraded = 0;
+    private bool isLoading = false;
+    private int maxVolumeChange = 1;
+    private int minVolumeChange = -1;
+    private int maxAbsVolumeChange = 1;
+    private int boughtVolume = 0;
+    private int soldVolume = 0;
+    private string selectedSymbol = "AMD";
+    private List<string> availableSymbols = new();
+    private Dictionary<string, (int VolumeChange, int HeightPx)> volumeChangeByTime = new();
+
+    private string sortColumn = "CreateDateTimePST";
+    private bool sortAscending = false;
+    private System.Threading.Timer? autoRefreshTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+        StartAutoRefresh();
+    }
+
+    private void StartAutoRefresh()
+    {
+        autoRefreshTimer = new System.Threading.Timer(async _ =>
+        {
+            // Check if current time is within market hours (9:29 AM - 4:02 PM ET)
+            var etNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time"));
+            var marketStart = new TimeSpan(9, 29, 0);
+            var marketEnd = new TimeSpan(16, 2, 0);
+
+            if (etNow.TimeOfDay >= marketStart && etNow.TimeOfDay <= marketEnd)
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadData();
+                });
+            }
+        }, null, TimeSpan.FromSeconds(160), TimeSpan.FromSeconds(20));
+    }
+
+    public void Dispose()
+    {
+        autoRefreshTimer?.Dispose();
+    }
+
+    private async Task LoadData()
+    {
+        isLoading = true;
+        StateHasChanged();
+        try
+        {
+            if (!availableSymbols.Any())
+            {
+                availableSymbols = await DataService.GetUnderlyingSymbolsAsync();
+                if (!availableSymbols.Contains(selectedSymbol) && availableSymbols.Any())
+                    selectedSymbol = availableSymbols.First();
+            }
+            string today = DateTime.Today.ToString("yyyy-MM-dd");
+            allData = await DataService.GetOptionContractsHistoryAsync(selectedSymbol, today);
+            expirationDates = allData
+                .Select(d => d.ExpirationDate.ToString("yyyy-MM-dd"))
+                .Distinct()
+                .OrderBy(d => d)
+                .ToList();
+
+            UpdateAvailableStrikePrices();
+            if (!selectedPutCall.Any())
+                selectedPutCall.Add("CALL");
+            ApplyFilters();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading data: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RefreshData()
+    {
+        await LoadData();
+    }
+
+    private void ToggleExpirationDate(string date)
+    {
+        if (selectedExpirationDates.Contains(date))
+            selectedExpirationDates.Remove(date);
+        else
+            selectedExpirationDates.Add(date);
+
+        UpdateAvailableStrikePrices();
+        ApplyFilters();
+        StateHasChanged();
+    }
+
+    private void ToggleSelectAll()
+    {
+        if (selectedExpirationDates.Count == expirationDates.Count)
+            selectedExpirationDates.Clear();
+        else
+        {
+            selectedExpirationDates.Clear();
+            foreach (var date in expirationDates)
+                selectedExpirationDates.Add(date);
+        }
+
+        UpdateAvailableStrikePrices();
+        ApplyFilters();
+        StateHasChanged();
+    }
+
+    private void UpdateAvailableStrikePrices()
+    {
+        availableStrikePrices = selectedExpirationDates.Any()
+            ? allData
+                .Where(d => selectedExpirationDates.Contains(d.ExpirationDate.ToString("yyyy-MM-dd")))
+                .Select(d => d.StrikePrice)
+                .Distinct()
+                .OrderBy(s => s)
+                .ToList()
+            : new List<decimal>();
+
+        // Remove selected strikes that are no longer available
+        selectedStrikePrices.RemoveWhere(s => !availableStrikePrices.Contains(s));
+    }
+
+    private void ToggleStrikePrice(decimal strike)
+    {
+        if (selectedStrikePrices.Contains(strike))
+            selectedStrikePrices.Remove(strike);
+        else
+            selectedStrikePrices.Add(strike);
+
+        ApplyFilters();
+        StateHasChanged();
+    }
+
+    private void ToggleSelectAllStrikes()
+    {
+        if (selectedStrikePrices.Count == availableStrikePrices.Count)
+            selectedStrikePrices.Clear();
+        else
+        {
+            selectedStrikePrices.Clear();
+            foreach (var s in availableStrikePrices)
+                selectedStrikePrices.Add(s);
+        }
+
+        ApplyFilters();
+        StateHasChanged();
+    }
+
+    private void TogglePutCall(string type)
+    {
+        if (selectedPutCall.Contains(type))
+            selectedPutCall.Remove(type);
+        else
+            selectedPutCall.Add(type);
+
+        ApplyFilters();
+        StateHasChanged();
+    }
+
+    private void ApplyFilters()
+    {
+        // If nothing selected in expiration dates, show nothing
+        // If nothing selected in PUT_CALL, show all (both CALL and PUT)
+        if (selectedExpirationDates.Any())
+        {
+            var putCallFilter = selectedPutCall.Any() ? selectedPutCall.ToList() : new List<string> { "CALL", "PUT" };
+
+            filteredData = allData
+                .Where(d => selectedExpirationDates.Contains(d.ExpirationDate.ToString("yyyy-MM-dd")))
+                .Where(d => putCallFilter.Contains(d.PutCall))
+                .Where(d => !selectedStrikePrices.Any() || selectedStrikePrices.Contains(d.StrikePrice))
+                .ToList();
+
+            ApplySorting();
+        }
+        else
+        {
+            filteredData = new List<OptionContractHistory>();
+        }
+
+        totalAmtTraded = filteredData.Sum(d => d.AmtTraded);
+
+        // Build per-row chart data keyed by datetime string
+        volumeChangeByTime.Clear();
+        foreach (var row in filteredData.OrderBy(d => d.CreateDateTimePST))
+        {
+            string key = row.CreateDateTimePST.ToString("MM-dd HH:mm");
+            int vc = row.TradeDirection == "+" ? Math.Abs(row.VolumeChange) : -Math.Abs(row.VolumeChange);
+            volumeChangeByTime[key] = (vc, 0);
+        }
+        maxAbsVolumeChange = volumeChangeByTime.Any() ? Math.Max(1, volumeChangeByTime.Max(x => Math.Abs(x.Value.VolumeChange))) : 1;
+        maxVolumeChange = volumeChangeByTime.Any() ? volumeChangeByTime.Max(x => x.Value.VolumeChange) : 1;
+        minVolumeChange = volumeChangeByTime.Any() ? volumeChangeByTime.Min(x => x.Value.VolumeChange) : -1;
+        boughtVolume = filteredData.Where(d => d.TradeDirection == "+").Sum(d => d.VolumeChange);
+        soldVolume = filteredData.Where(d => d.TradeDirection == "-").Sum(d => Math.Abs(d.VolumeChange));
+    }
+
+    private string FormatVolume(int value)
+    {
+        if (value >= 1_000_000) return $"{value / 1_000_000.0:N2}M";
+        if (value >= 1_000) return $"{value / 1_000.0:N0}K";
+        return value.ToString("N0");
+    }
+
+    private string FormatAmount(decimal amount)
+    {
+        if (amount >= 1_000_000)
+            return $"{(amount / 1_000_000):N2}M";
+        else if (amount >= 1_000)
+            return $"{(amount / 1_000):N2}K";
+        else
+            return amount.ToString("N2");
+    }
+
+    private void SortBy(string column)
+    {
+        if (sortColumn == column)
+            sortAscending = !sortAscending;
+        else
+        {
+            sortColumn = column;
+            sortAscending = true;
+        }
+
+        ApplySorting();
+        StateHasChanged();
+    }
+
+    private void ApplySorting()
+    {
+        filteredData = sortColumn switch
+        {
+            "OptionSymbol" => sortAscending ? filteredData.OrderBy(d => d.OptionSymbol).ToList() : filteredData.OrderByDescending(d
+=> d.OptionSymbol).ToList(),
+            "StrikePrice" => sortAscending ? filteredData.OrderBy(d => d.StrikePrice).ToList() : filteredData.OrderByDescending(d =>
+d.StrikePrice).ToList(),
+            "LastPrice" => sortAscending ? filteredData.OrderBy(d => d.LastPrice).ToList() : filteredData.OrderByDescending(d =>
+d.LastPrice).ToList(),
+            "ExpirationDate" => sortAscending ? filteredData.OrderBy(d => d.ExpirationDate).ToList() :
+filteredData.OrderByDescending(d => d.ExpirationDate).ToList(),
+            "Volatility" => sortAscending ? filteredData.OrderBy(d => d.VolumeChange).ToList() : filteredData.OrderByDescending(d
+            => d.Volatility).ToList(),
+            "CreateDateTimePST" => sortAscending ? filteredData.OrderBy(d => d.CreateDateTimePST).ToList() :
+filteredData.OrderByDescending(d => d.CreateDateTimePST).ToList(),
+            "AmtTraded" => sortAscending ? filteredData.OrderBy(d => d.AmtTraded).ToList() : filteredData.OrderByDescending(d =>
+d.AmtTraded).ToList(),
+            "VolumeChange" => sortAscending ? filteredData.OrderBy(d => d.VolumeChange).ToList() : filteredData.OrderByDescending(d
+=> d.VolumeChange).ToList(),
+            "TradeType" => sortAscending ? filteredData.OrderBy(d => d.TradeType).ToList() : filteredData.OrderByDescending(d => d.TradeType).ToList(),
+            "PutCall" => sortAscending ? filteredData.OrderBy(d => d.PutCall).ToList() : filteredData.OrderByDescending(d =>
+d.PutCall).ToList(),
+            _ => filteredData
+        };
+    }
+
+    private string GetSortIndicator(string column)
+    {
+        if (sortColumn != column)
+            return "";
+        return sortAscending ? " ▲" : " ▼";
+    }
+
+    private async Task OnSymbolChanged(ChangeEventArgs e)
+    {
+        selectedSymbol = e.Value?.ToString() ?? "AMD";
+        selectedExpirationDates.Clear();
+        selectedStrikePrices.Clear();
+        await LoadData();
+    }
+
+    private string BuildChartSvg()
+    {
+        var items = volumeChangeByTime.OrderBy(x => x.Key).ToList();
+        int svgHeight = 500;
+        int topPad = 15;
+        int labelAreaBottom = 60;
+        int labelAreaLeft = 55;
+        int barWidth = 20;
+        int barGap = 10;
+        int chartBottom = svgHeight - labelAreaBottom;
+        int chartHeight = chartBottom - topPad;
+        int totalRange = Math.Max(1, maxVolumeChange - minVolumeChange);
+        int baseline = topPad + (int)((double)maxVolumeChange / totalRange * chartHeight);
+        int maxBarPx = baseline - topPad;
+        int minBarPx = chartBottom - baseline;
+        int svgWidth = Math.Max(400, labelAreaLeft + items.Count * (barWidth + barGap) + 20);
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"<svg width=\"{svgWidth}\" height=\"100%\" viewBox=\"0 0 {svgWidth} {svgHeight}\" preserveAspectRatio=\"none\" style=\"display:block;\">");
+
+        // baseline
+        sb.Append($"<line x1=\"{labelAreaLeft}\" y1=\"{baseline}\" x2=\"{svgWidth}\" y2=\"{baseline}\" stroke=\"#333\" stroke-width=\"2\" />");
+        sb.Append($"<text x=\"{labelAreaLeft - 4}\" y=\"{baseline + 4}\" text-anchor=\"end\" font-size=\"11\" fill=\"#666\">0</text>");
+        // max label
+        sb.Append($"<line x1=\"{labelAreaLeft}\" y1=\"{topPad}\" x2=\"{svgWidth}\" y2=\"{topPad}\" stroke=\"#e0e0e0\" stroke-width=\"1\" />");
+        sb.Append($"<text x=\"{labelAreaLeft - 4}\" y=\"{topPad + 4}\" text-anchor=\"end\" font-size=\"11\" fill=\"#666\">{maxVolumeChange:N0}</text>");
+        // min label
+        sb.Append($"<line x1=\"{labelAreaLeft}\" y1=\"{chartBottom}\" x2=\"{svgWidth}\" y2=\"{chartBottom}\" stroke=\"#e0e0e0\" stroke-width=\"1\" />");
+        sb.Append($"<text x=\"{labelAreaLeft - 4}\" y=\"{chartBottom + 4}\" text-anchor=\"end\" font-size=\"11\" fill=\"#666\">{minVolumeChange:N0}</text>");
+
+        for (int idx = 0; idx < items.Count; idx++)
+        {
+            var item = items[idx];
+            int x = labelAreaLeft + idx * (barWidth + barGap) + barGap / 2;
+            int barPx = item.Value.VolumeChange >= 0
+                ? (int)((double)item.Value.VolumeChange / Math.Max(1, maxVolumeChange) * maxBarPx)
+                : (int)((double)Math.Abs(item.Value.VolumeChange) / Math.Max(1, Math.Abs(minVolumeChange)) * minBarPx);
+            int barY = item.Value.VolumeChange >= 0 ? baseline - barPx : baseline;
+            string color = item.Value.VolumeChange >= 0 ? "#28a745" : "#dc3545";
+            sb.Append($"<rect x=\"{x}\" y=\"{barY}\" width=\"{barWidth}\" height=\"{Math.Max(barPx, 1)}\" fill=\"{color}\" />");
+            int lx = x + barWidth / 2;
+            int ly = chartBottom + 14;
+            sb.Append($"<text x=\"{lx}\" y=\"{ly}\" text-anchor=\"end\" font-size=\"11\" fill=\"#333\" transform=\"rotate(-45,{lx},{ly})\">{item.Key}</text>");
+        }
+
+        sb.Append("</svg>");
+        return sb.ToString();
+    }
+}

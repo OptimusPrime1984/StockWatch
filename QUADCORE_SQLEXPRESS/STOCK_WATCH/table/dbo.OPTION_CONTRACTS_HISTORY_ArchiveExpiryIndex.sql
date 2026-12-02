@@ -1,0 +1,17 @@
+-- Supports ordered batch selection for archiving all expired option history.
+-- Run against STOCK_WATCH after OPTION_CONTRACTS_HISTORY exists.
+USE [STOCK_WATCH]
+GO
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'dbo.OPTION_CONTRACTS_HISTORY')
+      AND name = N'IX_OPTION_CONTRACTS_HISTORY_ARCHIVE_EXPIRY'
+)
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_OPTION_CONTRACTS_HISTORY_ARCHIVE_EXPIRY]
+        ON [dbo].[OPTION_CONTRACTS_HISTORY] ([EXPIRATION_DATE], [HISTORY_ID]);
+END
+GO

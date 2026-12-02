@@ -1,0 +1,99 @@
+﻿@page "/manage-options"
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using StockWatch.Shared.Models
+@using StockWatch.Dashboard.Services
+@inject PortfolioService DataService
+@inject AuthenticationStateProvider AuthProvider
+@attribute [Authorize]
+
+<PageTitle>Manage Options - StockWatch</PageTitle>
+
+<div class="container-fluid">
+    <h3 class="mb-4">My Watched Option Symbols</h3>
+
+    <div class="card mb-4">
+        <div class="card-header">Add New Symbol</div>
+        <div class="card-body">
+            <EditForm Model="@newOption" OnValidSubmit="SaveOption" class="row g-3">
+                <div class="col-md-5">
+                    <label class="form-label">Option Symbol</label>
+                    <InputText @bind-Value="newOption.OptionSymbol" class="form-control" placeholder=".AAPL260320C200" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Target Margin (Optional)</label>
+                    <InputNumber @bind-Value="newOption.TargetMargin" class="form-control" step="0.01" />
+                </div>
+                <div class="col-md-3 d-flex align-items-end">
+                    <button type="submit" class="btn btn-success w-100">Add Symbol</button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table table-striped table-hover">
+                    <thead>
+                        <tr>
+                            <th>Symbol</th>
+                            <th>Target Margin</th>
+                            <th>Date Added (UTC)</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (myOptions.Count == 0)
+                        {
+                            <tr><td colspan="4" class="text-center">No symbols added yet</td></tr>
+                        }
+                        @foreach (var item in myOptions)
+                        {
+                            <tr>
+                                <td class="fw-bold">@item.OptionSymbol</td>
+                                <td>@(item.TargetMargin?.ToString("P0") ?? "N/A")</td>
+                                <td>@item.DateAddedUtc.ToString("yyyy-MM-dd HH:mm")</td>
+                                <td>
+                                    <button class="btn btn-danger btn-sm" @onclick="() => DeleteOption(item.OptionSymbol)">Delete</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<MyOptionSymbol> myOptions = new();
+    private MyOptionSymbol newOption = new() { DateAddedUtc = DateTime.UtcNow };
+    private int currentUserId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthProvider.GetAuthenticationStateAsync();
+        var user = authState.User;
+        currentUserId = int.Parse(user.FindFirst("UserId")?.Value ?? "0");
+        await RefreshList();
+    }
+
+    private async Task RefreshList() => myOptions = await DataService.GetMyOptionsAsync(currentUserId);
+
+    private async Task SaveOption()
+    {
+        if (string.IsNullOrWhiteSpace(newOption.OptionSymbol)) return;
+        newOption.UserId = currentUserId;
+        newOption.OptionSymbol = newOption.OptionSymbol.ToUpper().Trim();
+        await DataService.AddMyOptionAsync(newOption);
+        newOption = new MyOptionSymbol { DateAddedUtc = DateTime.UtcNow };
+        await RefreshList();
+    }
+
+    private async Task DeleteOption(string symbol)
+    {
+        await DataService.DeleteMyOptionAsync(currentUserId, symbol);
+        await RefreshList();
+    }
+}

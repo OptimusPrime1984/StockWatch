@@ -1,0 +1,26 @@
+# .NET 编译产物
+[Bb]in/
+[Oo]bj /
+*.exe
+*.dll
+*.pdb
+*.user
+
+# 核心配置文件（非常重要：不上传真实配置）
+appsettings.json
+appsettings.Development.json
+
+# 本地个人配置文件（允许上传模板，但不上传 local 版）
+!appsettings.json
+appsettings.local.json
+
+# Visual Studio 缓存
+.vs /
+.idea /
+*.suo
+*.userosscache
+*.sln.docstates
+
+# 数据库文件 (如果是 LocalDB)
+*.mdf
+*.ldf

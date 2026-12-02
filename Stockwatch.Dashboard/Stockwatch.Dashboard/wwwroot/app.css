@@ -1,0 +1,152 @@
+:root {
+    --primary-color: #1a409f;
+    --primary-hover: #153580;
+    --main-bg-color: #6685c7;
+}
+
+html, body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background-color: var(--main-bg-color);
+    color: white;
+    margin: 0;
+    padding: 0;
+}
+
+.page {
+    background-color: var(--main-bg-color);
+    min-height: 100vh;
+}
+
+main {
+    background-color: var(--main-bg-color);
+}
+
+.content {
+    padding: 2rem;
+    color: white;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    color: white;
+}
+
+a {
+    color: #6eb5ff;
+}
+
+.btn-primary {
+    background-color: var(--primary-color);
+    border-color: white;
+    color: white;
+}
+
+.btn-primary:hover {
+    background-color: var(--primary-hover);
+    border-color: white;
+}
+
+.btn-success {
+    background-color: #28a745;
+    border-color: white;
+}
+
+.btn-danger {
+    background-color: #dc3545;
+    border-color: white;
+}
+
+.card {
+    background-color: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    color: white;
+}
+
+.card-header {
+    background-color: #1a409f;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.3);
+    color: white;
+    font-weight: 600;
+}
+
+.table {
+    color: black;
+    background-color: white;
+}
+
+.table thead {
+    background-color: #1a409f;
+    color: white;
+}
+
+.table tbody {
+    background-color: white;
+}
+
+.table-striped tbody tr:nth-of-type(odd) {
+    background-color: #FBEEE6;
+}
+
+.table-striped tbody tr:nth-of-type(even) {
+    background-color: white;
+}
+
+.table-hover tbody tr:hover {
+    background-color: #f0e0d6;
+}
+
+.form-label {
+    color: white;
+    font-weight: 500;
+}
+
+.form-control, .form-select {
+    background-color: white;
+    color: black;
+    border: 1px solid #ccc;
+}
+
+.form-control:focus, .form-select:focus {
+    background-color: white;
+    color: black;
+    border-color: #80bdff;
+    box-shadow: 0 0 0 0.2rem rgba(128, 189, 255, 0.25);
+}
+
+.validation-message {
+    color: #ffcccc;
+}
+
+.blazor-error-boundary {
+    background: #b32121;
+    padding: 1rem;
+    color: white;
+}
+
+.top-row {
+    background-color: rgba(0, 0, 0, 0.2);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+    color: white;
+}
+
+.top-row a {
+    color: white;
+}
+
+.dropdown-menu {
+    background-color: white;
+    border: 1px solid #ccc;
+    position: absolute;
+    z-index: 1000;
+    width: 100%;
+}
+
+.dropdown-item {
+    color: black;
+    padding: 8px 12px;
+    text-decoration: none;
+    display: block;
+}
+
+.dropdown-item:hover {
+    background-color: #f0f0f0;
+}

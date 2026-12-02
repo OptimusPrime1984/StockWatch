@@ -1,0 +1,28 @@
+﻿@inherits LayoutComponentBase
+
+<div class="page">
+    <div class="sidebar" style="@(navCollapsed ? "width:0;overflow:hidden;" : "")">
+        <NavMenu />
+    </div>
+
+    <button class="nav-toggle-btn" style="left: @(navCollapsed ? "0" : "250px")" @onclick="ToggleNav" title="@(navCollapsed ? "Show menu" : "Hide menu")">
+        @(navCollapsed ? "▶" : "◀")
+    </button>
+
+    <main>
+        <article class="content px-4">
+            @Body
+        </article>
+    </main>
+</div>
+
+<div id="blazor-error-ui">
+    An unhandled error has occurred.
+    <a href="" class="reload">Reload</a>
+    <a class="dismiss">🗙</a>
+</div>
+
+@code {
+    private bool navCollapsed = false;
+    private void ToggleNav() => navCollapsed = !navCollapsed;
+}

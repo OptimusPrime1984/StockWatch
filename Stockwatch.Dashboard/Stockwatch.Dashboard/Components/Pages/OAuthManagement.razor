@@ -1,0 +1,178 @@
+@page "/oauth-management"
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using StockWatch.Shared.Models
+@using StockWatch.Dashboard.Services
+@using Microsoft.JSInterop
+@inject PortfolioService DataService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager NavManager
+@inject IJSRuntime JSRuntime
+@attribute [Authorize]
+
+<PageTitle>OAuth Management - StockWatch</PageTitle>
+
+<div class="container-fluid">
+    <h3 class="mb-4">OAuth Management</h3>
+
+    @if (!isAuthorized)
+    {
+        <div class="alert alert-danger">
+            <strong>Access Denied:</strong> Only User ID 1 and 2 can access this page.
+        </div>
+    }
+    else
+    {
+        <div class="card mb-4">
+            <div class="card-header">Account Selection</div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label">Select User</label>
+                        <select @bind="selectedUserId" @bind:after="OnUserChanged" class="form-select">
+                            <option value="1">User ID 1 (Ashley)</option>
+                            <option value="2">User ID 2 (Kan)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="form-label">Account Description</label>
+                        <input type="text" value="@acctDescription" class="form-control" readonly />
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        @if (tosSettings != null)
+        {
+            <div class="card mb-4">
+                <div class="card-header">Authorization URL</div>
+                <div class="card-body">
+                    <label class="form-label">Copy this URL to your browser to get authorization code:</label>
+                    <div class="input-group">
+                        <input type="text" value="@authUrl" class="form-control" readonly id="authUrlInput" />
+                        <button class="btn btn-primary" @onclick="CopyToClipboard">Copy</button>
+                    </div>
+                    @if (showCopyMessage)
+                    {
+                        <small class="text-success">Copied to clipboard!</small>
+                    }
+                </div>
+            </div>
+
+            <div class="card mb-4">
+                <div class="card-header">Get Token</div>
+                <div class="card-body">
+                    <label class="form-label">TOS returned url:</label>
+                    <div class="input-group mb-3">
+                        <input type="text" @bind="returnUrl" class="form-control" placeholder="Paste the returned URL here" />
+                        <button class="btn btn-success" @onclick="GetToken">GET TOKEN</button>
+                    </div>
+                    @if (!string.IsNullOrEmpty(statusMessage))
+                    {
+                        <div class="alert @(isError ? "alert-danger" : "alert-success")">
+                            @statusMessage
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private int currentUserId;
+    private int selectedUserId;
+    private bool isAuthorized = false;
+    private TosAcctSettings? tosSettings;
+    private string acctDescription = "";
+    private string authUrl = "";
+    private bool showCopyMessage = false;
+    private string returnUrl = "";
+    private string statusMessage = "";
+    private bool isError = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthProvider.GetAuthenticationStateAsync();
+        var user = authState.User;
+        currentUserId = int.Parse(user.FindFirst("UserId")?.Value ?? "0");
+        
+        // Only allow user ID 1 and 2
+        isAuthorized = currentUserId == 1 || currentUserId == 2;
+        
+        if (isAuthorized)
+        {
+            selectedUserId = currentUserId;
+            await LoadSettings();
+        }
+    }
+
+    private async Task OnUserChanged()
+    {
+        await LoadSettings();
+    }
+
+    private async Task LoadSettings()
+    {
+        tosSettings = await DataService.GetTosAcctSettingsAsync(selectedUserId);
+        
+        if (tosSettings != null)
+        {
+            acctDescription = tosSettings.AcctDescription;
+            authUrl = $"https://api.schwabapi.com/v1/oauth/authorize?client_id={tosSettings.SchwabClientId}&redirect_uri={tosSettings.RedirectUrl}&response_type=code";
+        }
+        else
+        {
+            acctDescription = "No account settings found";
+            authUrl = "";
+        }
+    }
+
+    private async Task CopyToClipboard()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", authUrl);
+            showCopyMessage = true;
+            await Task.Delay(2000);
+            showCopyMessage = false;
+        }
+        catch
+        {
+            await JSRuntime.InvokeVoidAsync("eval", $"document.getElementById('authUrlInput').select();document.execCommand('copy');");
+            showCopyMessage = true;
+            await Task.Delay(2000);
+            showCopyMessage = false;
+        }
+    }
+
+    private async Task GetToken()
+    {
+        statusMessage = "";
+        isError = false;
+
+        if (string.IsNullOrWhiteSpace(returnUrl))
+        {
+            statusMessage = "Please paste the returned URL";
+            isError = true;
+            return;
+        }
+
+        // Reload settings to ensure we have the correct user's credentials
+        await LoadSettings();
+        
+        var result = await DataService.RetrieveTOSTokenAsync(returnUrl, tosSettings);
+        
+        if (result.Success)
+        {
+            statusMessage = $"✓ Token retrieved and saved successfully for User ID {selectedUserId}!";
+            isError = false;
+            returnUrl = "";
+        }
+        else
+        {
+            statusMessage = $"✗ Error: {result.ErrorMessage}";
+            isError = true;
+        }
+    }
+}

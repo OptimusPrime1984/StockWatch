@@ -1,0 +1,59 @@
+@page "/login"
+@using StockWatch.Dashboard.Services
+@inject PortfolioService DataService
+@inject NavigationManager NavManager
+
+<PageTitle>Login - StockWatch</PageTitle>
+
+<div class="container mt-5">
+    <div class="row justify-content-center">
+        <div class="col-md-5">
+            <div class="card shadow">
+                <div class="card-header text-center">
+                    <h4 class="mb-0">StockWatch Login</h4>
+                </div>
+                <div class="card-body p-4">
+                    <EditForm Model="@loginModel" OnValidSubmit="HandleLogin">
+                        <div class="mb-3">
+                            <label class="form-label">Username</label>
+                            <InputText @bind-Value="loginModel.Username" class="form-control" placeholder="Enter username" />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Password</label>
+                            <InputText @bind-Value="loginModel.Password" type="password" class="form-control" placeholder="Enter password" />
+                        </div>
+                        @if (!string.IsNullOrEmpty(errorMessage))
+                        {
+                            <div class="alert alert-danger">@errorMessage</div>
+                        }
+                        <button type="submit" class="btn btn-primary w-100">Login</button>
+                    </EditForm>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private LoginModel loginModel = new();
+    private string errorMessage = string.Empty;
+
+    private async Task HandleLogin()
+    {
+        var user = await DataService.ValidateUserAsync(loginModel.Username, loginModel.Password);
+        if (user != null)
+        {
+            NavManager.NavigateTo($"/api/auth/signin?id={user.UserId}&name={user.DisplayName}", forceLoad: true);
+        }
+        else
+        {
+            errorMessage = "Invalid username or password";
+        }
+    }
+
+    private class LoginModel
+    {
+        public string Username { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
+    }
+}
