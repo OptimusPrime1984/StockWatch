@@ -410,12 +410,14 @@ namespace StockWatch.WorkerService.Services
             var authInfo = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{clientId}:{clientSecret}"));
             var request = new HttpRequestMessage(HttpMethod.Post, "https://api.schwab.com/v1/oauth/token");
             request.Headers.Authorization = new AuthenticationHeaderValue("Basic", authInfo);
-            request.Headers.Add("Accept-Encoding", "identity"); // disable gzip so error body is readable
+            request.Headers.Add("Accept-Encoding", "identity");
             request.Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 { "grant_type", "refresh_token" },
                 { "refresh_token", refreshToken }
             });
+
+            _logger.LogInformation($"Refresh token (first 20 chars): {refreshToken[..Math.Min(20, refreshToken.Length)]}...");
 
             var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead);
             if (response.IsSuccessStatusCode)
@@ -433,7 +435,25 @@ namespace StockWatch.WorkerService.Services
             }
             else
             {
-                var errorBody = await response.Content.ReadAsStringAsync();
+                // Manually decompress in case HttpClient has automatic decompression enabled
+                string errorBody;
+                try
+                {
+                    var bytes = await response.Content.ReadAsByteArrayAsync();
+                    errorBody = Encoding.UTF8.GetString(bytes);
+                    if (errorBody.Any(c => c < 32 && c != '\n' && c != '\r' && c != '\t'))
+                    {
+                        // Still garbled — try GZip decompress
+                        using var ms = new System.IO.MemoryStream(bytes);
+                        using var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionMode.Decompress);
+                        using var reader = new System.IO.StreamReader(gz, Encoding.UTF8);
+                        errorBody = await reader.ReadToEndAsync();
+                    }
+                }
+                catch
+                {
+                    errorBody = "(could not decode response body)";
+                }
                 _logger.LogError($"Token refresh failed: {response.StatusCode} — {errorBody}");
                 return false;
             }
