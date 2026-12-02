@@ -429,7 +429,7 @@ namespace StockWatch.WorkerService.Services
         private async Task<string> GetTokenFromDb(SqlConnection conn,int apiId)
         {
             return await conn.QueryFirstOrDefaultAsync<string>(
-         "SELECT ACCESS_TOKENFROM API_SETTINGS WHERE API_ID = @id",
+         "SELECT ACCESS_TOKEN FROM API_SETTINGS WHERE API_ID = @id",
         new { id = apiId });
         }
         private async Task<HttpResponseMessage> SendRequestWithToken(string symbol, string token)
