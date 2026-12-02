@@ -26,6 +26,11 @@ namespace StockWatch.WorkerService.Services
         private TickerConfig _adminConfig;
         private int _tokenIndex = 0;
 
+        // Token operations always go to PROD DB (SqlConnectionString).
+        // If DevSqlConnectionString is set, data writes are mirrored there,
+        // but credentials/tokens are always read from and written back to PROD.
+        private string ProdConnStr => _config.GetValue<string>("Config:SqlConnectionString");
+
         public DataService(ILogger<DataService> logger, IHttpClientFactory httpClientFactory, IConfiguration config, IPushNotificationService pushService)
         {
             _logger = logger;
@@ -33,9 +38,14 @@ namespace StockWatch.WorkerService.Services
             _config = config;
             _pushService = pushService;
         }
+
+        private SqlConnection OpenProdConnection() => new SqlConnection(ProdConnStr);
+
         private async Task<List<ApiSetting>> GetAllTokens(SqlConnection conn)
         {
-            return (await conn.QueryAsync<ApiSetting>(
+            // Always read tokens from PROD
+            using var prodConn = OpenProdConnection();
+            return (await prodConn.QueryAsync<ApiSetting>(
                 "SELECT * FROM API_SETTINGS WHERE ACCESS_TOKEN IS NOT NULL"
             )).ToList();
         }
@@ -48,7 +58,7 @@ namespace StockWatch.WorkerService.Services
                 using var conn = new SqlConnection(sqlConn);
                 await conn.OpenAsync(ct);
                 var tickerConfigs = (await conn.QueryAsync<TickerConfig>("SELECT * FROM WATCHED_TICKERS")).ToList();
-                var apiPool = await GetAllTokens(conn);
+                var apiPool = await GetAllTokens(conn); // reads from PROD
                 if (!apiPool.Any())
                 {
                     await _pushService.SendAsync("SYSTEM", "❌ 错误：API Token 池为空！");
@@ -60,33 +70,27 @@ namespace StockWatch.WorkerService.Services
                     return;
                 }
 
-                // 1. 获取当前 Token
-                //var accessToken = await conn.QueryFirstOrDefaultAsync<string>(
-                //    "SELECT TOP 1 SETTING_VALUE FROM API_SETTINGS WHERE SETTING_KEY = 'ACCESS_TOKEN'");
-
                 foreach (var config in tickerConfigs)
                 {
                     if (ct.IsCancellationRequested) break;
 
                     var currentApi = apiPool[_tokenIndex % apiPool.Count];
-                    //_tokenIndex++;
 
                     string currentSymbol = config.TICKER.Trim().ToUpper();
                     try
                     {
                         _logger.LogInformation($">>> 正在抓取: {currentSymbol}");
-                        // 发起请求
                         var response = await SendRequestWithToken(currentSymbol, currentApi.ACCESS_TOKEN);
 
-
-                        // 401 自动处理逻辑 Thinkorswim API
+                        // 401 — refresh token, always using PROD connection
                         if (response.StatusCode == HttpStatusCode.Unauthorized)
                         {
                             _logger.LogWarning("Token 过期，正在尝试刷新...");
-                            bool refreshed = await ManualRefreshToken(conn,apiPool[_tokenIndex]);
+                            using var prodConn = OpenProdConnection();
+                            bool refreshed = await ManualRefreshToken(prodConn, apiPool[_tokenIndex]);
                             if (refreshed)
                             {
-                                currentApi.ACCESS_TOKEN = await GetTokenFromDb(conn, apiPool[_tokenIndex].API_ID);
+                                currentApi.ACCESS_TOKEN = await GetTokenFromDb(prodConn, apiPool[_tokenIndex].API_ID);
                                 response = await SendRequestWithToken(currentSymbol, currentApi.ACCESS_TOKEN);
                             }
                         }
