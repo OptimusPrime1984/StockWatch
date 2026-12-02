@@ -416,6 +416,31 @@ BEGIN
 END
 GO
 
+-- Table-Valued Parameter type required by WorkerService TVP batch processing
+IF NOT EXISTS (SELECT 1 FROM sys.types WHERE name = 'OptionUpdateType' AND is_table_type = 1)
+BEGIN
+    CREATE TYPE [dbo].[OptionUpdateType] AS TABLE (
+        os      VARCHAR(50),
+        us      VARCHAR(20),
+        pc      VARCHAR(10),
+        sp      DECIMAL(18,2),
+        vol     INT,
+        oi      INT,
+        b       DECIMAL(19,4),
+        a       DECIMAL(19,4),
+        lp      DECIMAL(19,4),
+        volat   DECIMAL(19,6),
+        d       DECIMAL(19,6),
+        g       DECIMAL(19,6),
+        t       DECIMAL(19,6),
+        v       DECIMAL(19,6),
+        rho     DECIMAL(19,6),
+        itm     BIT
+    );
+    PRINT 'OptionUpdateType TVP type created.';
+END
+GO
+
 PRINT 'All stored procedures and functions created successfully.';
 PRINT '========================================================';
 PRINT 'STOCK_WATCH_DEV setup complete!';
