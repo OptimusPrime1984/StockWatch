@@ -114,10 +114,11 @@ BEGIN
     --    - recommendation criteria
     --    - directional bias: CALL candidate needs BIAS >= +0.3
     --                        PUT  candidate needs BIAS <= -0.3
+    -- Use CTE to deduplicate staging rows before MERGE (one row per OPTION_SYMBOL)
+    -- to avoid "MERGE matched more than one source row" error.
     -- -------------------------------------------------------------------------
-    MERGE [dbo].[RECOMMENDED_OPTIONS] AS target
-    USING (
-        SELECT
+    ;WITH CandidateCTE AS (
+        SELECT DISTINCT
             s.[OPTION_SYMBOL],
             s.[UNDERLYING_SYMBOL],
             s.[BID],
@@ -137,7 +138,8 @@ BEGIN
                 FROM #TriggerDates t2
                 WHERE ABS(DATEDIFF(DAY, t2.EXPIRATION_DATE, s.EXPIRATION_DATE)) <= 7
                 ORDER BY ABS(DATEDIFF(DAY, t2.EXPIRATION_DATE, s.EXPIRATION_DATE))
-            ) AS RELATED_OPTION_SYMBOL
+            ) AS RELATED_OPTION_SYMBOL,
+            ROW_NUMBER() OVER (PARTITION BY s.[OPTION_SYMBOL] ORDER BY s.[EXPIRATION_DATE]) AS rn
         FROM [dbo].[OPTION_CHAIN_STAGING] s
         INNER JOIN #TriggerDates t
             ON ABS(DATEDIFF(DAY, t.EXPIRATION_DATE, s.EXPIRATION_DATE)) <= 7
@@ -150,11 +152,19 @@ BEGIN
           AND s.[DELTA] > 0.3
           AND s.[EXPIRATION_DATE] > @MinExpiry
           AND s.[EXPIRATION_DATE] < @MaxExpiry
-          -- Directional bias filter
           AND (
                 (s.[PUT_CALL] = 'CALL' AND b.BIAS >=  @BiasMin)
              OR (s.[PUT_CALL] = 'PUT'  AND b.BIAS <= -@BiasMin)
               )
+    )
+    MERGE [dbo].[RECOMMENDED_OPTIONS] AS target
+    USING (
+        SELECT OPTION_SYMBOL, UNDERLYING_SYMBOL, BID, ASK, LAST_PRICE,
+               TOTAL_VOLUME, OPEN_INTEREST, VOLATILITY, DELTA, STRIKE_PRICE,
+               VOLUME_CHANGE, PUT_CALL, UNDERLYING_PRICE, EXPIRATION_DATE,
+               RELATED_OPTION_SYMBOL
+        FROM CandidateCTE
+        WHERE rn = 1   -- keep only the first row per OPTION_SYMBOL
     ) AS src
     ON (
         target.[OPTION_SYMBOL] = src.[OPTION_SYMBOL]
