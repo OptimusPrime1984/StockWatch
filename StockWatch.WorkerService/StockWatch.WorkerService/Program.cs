@@ -6,8 +6,8 @@ using StockWatch.WorkerService.Services;
 using Serilog;
 using System.Text;
 
-// Fix Chinese character display in Windows console
-Console.OutputEncoding = Encoding.UTF8;
+// Fix Chinese character display in Windows console (only when running interactively)
+try { Console.OutputEncoding = Encoding.UTF8; } catch { }
 
 var baseDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
