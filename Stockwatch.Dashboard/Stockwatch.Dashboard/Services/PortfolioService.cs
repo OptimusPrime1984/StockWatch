@@ -340,5 +340,106 @@ namespace StockWatch.Dashboard.Services
             return (await conn.QueryAsync<string>(
                 "SELECT DISTINCT [UNDERLYING_SYMBOL] FROM [RECOMMENDED_OPTIONS] ORDER BY [UNDERLYING_SYMBOL]")).ToList();
         }
+
+        // =====================================================================
+        // Maintenance methods
+        // =====================================================================
+
+        // Get row counts per symbol for the history table
+        public async Task<List<(string Symbol, int RowCount, DateTime Oldest, DateTime Newest)>> GetHistorySymbolStatsAsync()
+        {
+            using var conn = new SqlConnection(_connectionString);
+            var rows = await conn.QueryAsync(@"
+                SELECT
+                    UNDERLYING_SYMBOL               AS Symbol,
+                    COUNT(*)                        AS RowCount,
+                    MIN(CREATE_DATETIME_UTC)        AS Oldest,
+                    MAX(CREATE_DATETIME_UTC)        AS Newest
+                FROM OPTION_CONTRACTS_HISTORY
+                GROUP BY UNDERLYING_SYMBOL
+                ORDER BY RowCount DESC");
+            return rows.Select(r => (
+                (string)r.Symbol,
+                (int)r.RowCount,
+                (DateTime)r.Oldest,
+                (DateTime)r.Newest
+            )).ToList();
+        }
+
+        // Archive expired options (SP_ARCHIVE_EXPIRED_OPTION_HISTORY)
+        public async Task<string> ArchiveExpiredAsync(string underlyingSymbol, bool dryRun)
+        {
+            using var conn = new SqlConnection(_connectionString);
+            var param = new
+            {
+                DryRun = dryRun ? 1 : 0,
+                UnderlyingSymbol = string.IsNullOrEmpty(underlyingSymbol) ? (object)DBNull.Value : underlyingSymbol
+            };
+            await conn.ExecuteAsync("SP_ARCHIVE_EXPIRED_OPTION_HISTORY", param,
+                commandType: System.Data.CommandType.StoredProcedure,
+                commandTimeout: 300);
+
+            // Return the latest log entry
+            return await conn.QueryFirstOrDefaultAsync<string>(@"
+                SELECT TOP 1
+                    CONCAT(STATUS, ' — Archived: ', ROWS_ARCHIVED, ', Deleted: ', ROWS_DELETED,
+                           CASE WHEN ERROR_MESSAGE IS NOT NULL THEN ' | Error: ' + ERROR_MESSAGE ELSE '' END)
+                FROM STOCKWATCH_BACKUP.dbo.ARCHIVE_RUN_LOG
+                ORDER BY RUN_DATETIME_UTC DESC") ?? "Done";
+        }
+
+        // Archive all data for a specific symbol (SP_ARCHIVE_BY_SYMBOL)
+        public async Task<string> ArchiveBySymbolAsync(string underlyingSymbol, bool dryRun)
+        {
+            if (string.IsNullOrEmpty(underlyingSymbol))
+                return "Please select a symbol.";
+
+            using var conn = new SqlConnection(_connectionString);
+            await conn.ExecuteAsync("SP_ARCHIVE_BY_SYMBOL",
+                new { UnderlyingSymbol = underlyingSymbol, DryRun = dryRun ? 1 : 0 },
+                commandType: System.Data.CommandType.StoredProcedure,
+                commandTimeout: 300);
+
+            return await conn.QueryFirstOrDefaultAsync<string>(@"
+                SELECT TOP 1
+                    CONCAT(STATUS, ' — Archived: ', ROWS_ARCHIVED, ', Deleted: ', ROWS_DELETED,
+                           CASE WHEN ERROR_MESSAGE IS NOT NULL THEN ' | Error: ' + ERROR_MESSAGE ELSE '' END)
+                FROM STOCKWATCH_BACKUP.dbo.ARCHIVE_RUN_LOG
+                WHERE UNDERLYING_SYMBOL = @s
+                ORDER BY RUN_DATETIME_UTC DESC",
+                new { s = underlyingSymbol }) ?? "Done";
+        }
+
+        // Truncate RECOMMENDED_OPTIONS
+        public async Task TruncateRecommendationsAsync()
+        {
+            using var conn = new SqlConnection(_connectionString);
+            await conn.ExecuteAsync("TRUNCATE TABLE [RECOMMENDED_OPTIONS]");
+        }
+
+        // Clear OPTION_CHAIN_STAGING (cleanup if WorkerService crashed mid-cycle)
+        public async Task ClearStagingAsync()
+        {
+            using var conn = new SqlConnection(_connectionString);
+            await conn.ExecuteAsync("DELETE FROM [OPTION_CHAIN_STAGING]");
+        }
+
+        // Get archive log (last 30 entries)
+        public async Task<List<dynamic>> GetArchiveLogAsync()
+        {
+            using var conn = new SqlConnection(_connectionString);
+            return (await conn.QueryAsync(@"
+                SELECT TOP 30
+                    LOG_ID          AS LogId,
+                    RUN_DATETIME_UTC AS RunAt,
+                    UNDERLYING_SYMBOL AS Symbol,
+                    ROWS_ARCHIVED   AS Archived,
+                    ROWS_DELETED    AS Deleted,
+                    DRY_RUN         AS IsDryRun,
+                    STATUS,
+                    ERROR_MESSAGE   AS Error
+                FROM STOCKWATCH_BACKUP.dbo.ARCHIVE_RUN_LOG
+                ORDER BY RUN_DATETIME_UTC DESC")).Cast<dynamic>().ToList();
+        }
     }
 }

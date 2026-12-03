@@ -1,0 +1,358 @@
+@page "/maintenance"
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using StockWatch.Dashboard.Services
+@inject PortfolioService DataService
+@inject AuthenticationStateProvider AuthProvider
+@attribute [Authorize]
+
+<PageTitle>Maintenance - StockWatch</PageTitle>
+
+<style>
+    .maint-container { padding: 20px; background: #f5f5f5; min-height: 100vh; }
+    .section-card {
+        background: white;
+        border: 1px solid #d0d0d0;
+        border-radius: 4px;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.07);
+        margin-bottom: 20px;
+    }
+    .section-header {
+        background: #f0f0f0;
+        padding: 10px 16px;
+        font-weight: bold;
+        font-size: 13px;
+        text-transform: uppercase;
+        border-bottom: 1px solid #d0d0d0;
+        color: #000;
+    }
+    .section-body { padding: 16px; }
+    .stat-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .stat-table th {
+        background: #f0f0f0; padding: 7px 10px;
+        text-align: left; border-bottom: 2px solid #d0d0d0;
+        font-size: 12px; color: #000;
+    }
+    .stat-table td { padding: 7px 10px; border-bottom: 1px solid #eee; }
+    .stat-table tbody tr:hover { background: #f7f9ff; }
+    .log-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .log-table th {
+        background: #f0f0f0; padding: 6px 8px;
+        border-bottom: 2px solid #d0d0d0; color: #000; text-align: center;
+    }
+    .log-table td { padding: 6px 8px; border-bottom: 1px solid #eee; text-align: center; }
+    .badge-success { background:#d4edda; color:#155724; border-radius:3px; padding:2px 7px; font-size:11px; }
+    .badge-error   { background:#f8d7da; color:#721c24; border-radius:3px; padding:2px 7px; font-size:11px; }
+    .badge-dryrun  { background:#fff3cd; color:#856404; border-radius:3px; padding:2px 7px; font-size:11px; }
+    .result-box {
+        margin-top: 10px; padding: 10px 14px;
+        border-radius: 4px; font-size: 13px;
+    }
+    .result-ok  { background:#d4edda; color:#155724; border:1px solid #c3e6cb; }
+    .result-err { background:#f8d7da; color:#721c24; border:1px solid #f5c6cb; }
+</style>
+
+<div class="maint-container">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0" style="color:black">🔧 Database Maintenance</h3>
+        <button class="btn btn-outline-secondary btn-sm" @onclick="RefreshStats" disabled="@isLoading">
+            🔄 Refresh Stats
+        </button>
+    </div>
+
+    @if (!isAuthorized)
+    {
+        <div class="alert alert-danger">Access denied — admin only.</div>
+        return;
+    }
+
+    <!-- ── 1. History table stats ── -->
+    <div class="section-card">
+        <div class="section-header">📊 OPTION_CONTRACTS_HISTORY — Row Counts by Symbol</div>
+        <div class="section-body">
+            @if (isLoading)
+            {
+                <span class="text-muted">Loading...</span>
+            }
+            else if (!symbolStats.Any())
+            {
+                <span class="text-muted">No data.</span>
+            }
+            else
+            {
+                <table class="stat-table">
+                    <thead>
+                        <tr>
+                            <th>Symbol</th>
+                            <th>Row Count</th>
+                            <th>Oldest Record</th>
+                            <th>Newest Record</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var s in symbolStats)
+                        {
+                            <tr>
+                                <td><strong>@s.Symbol</strong></td>
+                                <td>@s.RowCount.ToString("N0")</td>
+                                <td>@s.Oldest.ToString("yyyy-MM-dd HH:mm")</td>
+                                <td>@s.Newest.ToString("yyyy-MM-dd HH:mm")</td>
+                            </tr>
+                        }
+                        <tr style="font-weight:bold; background:#f9f9f9;">
+                            <td>TOTAL</td>
+                            <td>@symbolStats.Sum(s => s.RowCount).ToString("N0")</td>
+                            <td></td>
+                            <td></td>
+                        </tr>
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+
+    <!-- ── 2. Archive expired ── -->
+    <div class="section-card">
+        <div class="section-header">📦 Archive Expired Options (SP_ARCHIVE_EXPIRED_OPTION_HISTORY)</div>
+        <div class="section-body">
+            <p style="font-size:13px; color:#555;">
+                Archives all contracts whose <strong>EXPIRATION_DATE &lt; today</strong> to STOCKWATCH_BACKUP.
+                Optionally limit to one symbol.
+            </p>
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+                <select @bind="archiveExpiredSymbol" class="form-select form-select-sm" style="width:150px;">
+                    <option value="">All Symbols</option>
+                    @foreach (var sym in availableSymbols)
+                    {
+                        <option value="@sym">@sym</option>
+                    }
+                </select>
+                <button class="btn btn-warning btn-sm" @onclick="() => RunArchiveExpired(dryRun: true)" disabled="@isBusy">
+                    🔍 Dry Run
+                </button>
+                <button class="btn btn-danger btn-sm" @onclick="() => RunArchiveExpired(dryRun: false)" disabled="@isBusy">
+                    ⚡ Execute
+                </button>
+                @if (isBusy) { <span class="spinner-border spinner-border-sm text-secondary"></span> }
+            </div>
+            @if (!string.IsNullOrEmpty(archiveExpiredResult))
+            {
+                <div class="result-box @(archiveExpiredResult.Contains("ERROR") ? "result-err" : "result-ok")">
+                    @archiveExpiredResult
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- ── 3. Archive by symbol ── -->
+    <div class="section-card">
+        <div class="section-header">🗂️ Archive Entire Symbol (SP_ARCHIVE_BY_SYMBOL)</div>
+        <div class="section-body">
+            <p style="font-size:13px; color:#555;">
+                Moves <strong>all</strong> history rows for the selected symbol to STOCKWATCH_BACKUP,
+                regardless of expiration date. Use when you no longer follow a ticker.
+            </p>
+            <div class="d-flex align-items-center gap-3 flex-wrap">
+                <select @bind="archiveBySymbol" class="form-select form-select-sm" style="width:150px;">
+                    <option value="">— Select Symbol —</option>
+                    @foreach (var sym in availableSymbols)
+                    {
+                        <option value="@sym">@sym</option>
+                    }
+                </select>
+                <button class="btn btn-warning btn-sm" @onclick="() => RunArchiveBySymbol(dryRun: true)" disabled="@isBusy">
+                    🔍 Dry Run
+                </button>
+                <button class="btn btn-danger btn-sm" @onclick="() => RunArchiveBySymbol(dryRun: false)" disabled="@isBusy">
+                    ⚡ Execute
+                </button>
+                @if (isBusy) { <span class="spinner-border spinner-border-sm text-secondary"></span> }
+            </div>
+            @if (!string.IsNullOrEmpty(archiveBySymbolResult))
+            {
+                <div class="result-box @(archiveBySymbolResult.Contains("ERROR") ? "result-err" : "result-ok")">
+                    @archiveBySymbolResult
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- ── 4. Quick actions ── -->
+    <div class="section-card">
+        <div class="section-header">⚡ Quick Actions</div>
+        <div class="section-body">
+            <div class="d-flex gap-3 flex-wrap align-items-center">
+                <div>
+                    <button class="btn btn-outline-danger btn-sm" @onclick="RunTruncateRecommendations" disabled="@isBusy">
+                        🗑️ Clear Recommendations
+                    </button>
+                    <div style="font-size:11px; color:#888; margin-top:3px;">TRUNCATE RECOMMENDED_OPTIONS</div>
+                </div>
+                <div>
+                    <button class="btn btn-outline-secondary btn-sm" @onclick="RunClearStaging" disabled="@isBusy">
+                        🧹 Clear Staging Table
+                    </button>
+                    <div style="font-size:11px; color:#888; margin-top:3px;">DELETE OPTION_CHAIN_STAGING</div>
+                </div>
+            </div>
+            @if (!string.IsNullOrEmpty(quickActionResult))
+            {
+                <div class="result-box result-ok mt-2">@quickActionResult</div>
+            }
+        </div>
+    </div>
+
+    <!-- ── 5. Archive log ── -->
+    <div class="section-card">
+        <div class="section-header">📋 Archive Run Log (last 30)</div>
+        <div class="section-body" style="overflow-x:auto;">
+            @if (!archiveLog.Any())
+            {
+                <span class="text-muted">No log entries.</span>
+            }
+            else
+            {
+                <table class="log-table">
+                    <thead>
+                        <tr>
+                            <th>Time (UTC)</th>
+                            <th>Symbol</th>
+                            <th>Archived</th>
+                            <th>Deleted</th>
+                            <th>Status</th>
+                            <th>Error</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var log in archiveLog)
+                        {
+                            <tr>
+                                <td>@((DateTime)log.RunAt).ToString("MM-dd HH:mm")</td>
+                                <td>@(log.Symbol ?? "ALL")</td>
+                                <td>@((int)log.Archived).ToString("N0")</td>
+                                <td>@((int)log.Deleted).ToString("N0")</td>
+                                <td>
+                                    @{
+                                        string status = (string)log.STATUS;
+                                        bool isDry = (bool)log.IsDryRun;
+                                        string badge = isDry ? "badge-dryrun" : (status == "SUCCESS" || status == "NOTHING_TO_DO" ? "badge-success" : "badge-error");
+                                    }
+                                    <span class="@badge">@(isDry ? "DRY RUN" : status)</span>
+                                </td>
+                                <td style="font-size:11px; color:#721c24;">@log.Error</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    private bool isAuthorized = false;
+    private bool isLoading = false;
+    private bool isBusy = false;
+
+    private List<(string Symbol, int RowCount, DateTime Oldest, DateTime Newest)> symbolStats = new();
+    private List<string> availableSymbols = new();
+    private List<dynamic> archiveLog = new();
+
+    private string archiveExpiredSymbol = "";
+    private string archiveBySymbol = "";
+
+    private string archiveExpiredResult = "";
+    private string archiveBySymbolResult = "";
+    private string quickActionResult = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthProvider.GetAuthenticationStateAsync();
+        var userId = int.Parse(authState.User.FindFirst("UserId")?.Value ?? "0");
+        isAuthorized = userId == 1 || userId == 2;
+        if (!isAuthorized) return;
+
+        await RefreshStats();
+    }
+
+    private async Task RefreshStats()
+    {
+        isLoading = true;
+        StateHasChanged();
+        try
+        {
+            var tasks = new Task[]
+            {
+                Task.Run(async () => symbolStats = await DataService.GetHistorySymbolStatsAsync()),
+                Task.Run(async () => availableSymbols = await DataService.GetUnderlyingSymbolsAsync()),
+                Task.Run(async () => archiveLog = await DataService.GetArchiveLogAsync())
+            };
+            await Task.WhenAll(tasks);
+        }
+        catch (Exception ex) { Console.WriteLine($"Stats error: {ex.Message}"); }
+        finally { isLoading = false; StateHasChanged(); }
+    }
+
+    private async Task RunArchiveExpired(bool dryRun)
+    {
+        isBusy = true;
+        archiveExpiredResult = "";
+        StateHasChanged();
+        try
+        {
+            archiveExpiredResult = await DataService.ArchiveExpiredAsync(archiveExpiredSymbol, dryRun);
+            archiveLog = await DataService.GetArchiveLogAsync();
+            symbolStats = await DataService.GetHistorySymbolStatsAsync();
+        }
+        catch (Exception ex) { archiveExpiredResult = $"ERROR: {ex.Message}"; }
+        finally { isBusy = false; StateHasChanged(); }
+    }
+
+    private async Task RunArchiveBySymbol(bool dryRun)
+    {
+        if (string.IsNullOrEmpty(archiveBySymbol))
+        {
+            archiveBySymbolResult = "Please select a symbol first.";
+            return;
+        }
+        isBusy = true;
+        archiveBySymbolResult = "";
+        StateHasChanged();
+        try
+        {
+            archiveBySymbolResult = await DataService.ArchiveBySymbolAsync(archiveBySymbol, dryRun);
+            archiveLog = await DataService.GetArchiveLogAsync();
+            symbolStats = await DataService.GetHistorySymbolStatsAsync();
+        }
+        catch (Exception ex) { archiveBySymbolResult = $"ERROR: {ex.Message}"; }
+        finally { isBusy = false; StateHasChanged(); }
+    }
+
+    private async Task RunTruncateRecommendations()
+    {
+        isBusy = true;
+        quickActionResult = "";
+        StateHasChanged();
+        try
+        {
+            await DataService.TruncateRecommendationsAsync();
+            quickActionResult = "✓ RECOMMENDED_OPTIONS cleared.";
+        }
+        catch (Exception ex) { quickActionResult = $"ERROR: {ex.Message}"; }
+        finally { isBusy = false; StateHasChanged(); }
+    }
+
+    private async Task RunClearStaging()
+    {
+        isBusy = true;
+        quickActionResult = "";
+        StateHasChanged();
+        try
+        {
+            await DataService.ClearStagingAsync();
+            quickActionResult = "✓ OPTION_CHAIN_STAGING cleared.";
+        }
+        catch (Exception ex) { quickActionResult = $"ERROR: {ex.Message}"; }
+        finally { isBusy = false; StateHasChanged(); }
+    }
+}
