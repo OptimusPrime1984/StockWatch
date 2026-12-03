@@ -323,13 +323,13 @@ namespace StockWatch.Dashboard.Services
                 new { UnderlyingSymbol = (object)underlyingSymbol ?? DBNull.Value })).ToList();
         }
 
-        // Get whale-movement history rows near a recommendation's expiration date (details panel)
-        public async Task<List<OptionContractHistory>> GetRecommendationDetailsAsync(string underlyingSymbol, DateTime expirationDate)
+        // Get whale-movement history rows that triggered this recommendation
+        public async Task<List<OptionContractHistory>> GetRecommendationDetailsAsync(string optionSymbol, string underlyingSymbol)
         {
             using var conn = new SqlConnection(_connectionString);
             return (await conn.QueryAsync<OptionContractHistory>(
                 "SP_GET_RECOMMENDATION_DETAILS",
-                new { UnderlyingSymbol = underlyingSymbol, ExpirationDate = expirationDate.Date },
+                new { OptionSymbol = optionSymbol, UnderlyingSymbol = underlyingSymbol },
                 commandType: System.Data.CommandType.StoredProcedure)).ToList();
         }
 

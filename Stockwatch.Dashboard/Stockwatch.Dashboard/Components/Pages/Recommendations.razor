@@ -105,8 +105,7 @@
     .sum-call { color: #155724; }
     .sum-put  { color: #721c24; }
 
-    .symbol-select {
-        width: 160px;
+    .filter-select {
         font-size: 13px;
         padding: 4px 6px;
         border: 1px solid #d0d0d0;
@@ -125,12 +124,21 @@
 <div class="rec-container">
     <div class="d-flex justify-content-between align-items-center mb-3">
         <h3 class="mb-0" style="color:black">💡 Recommendations</h3>
-        <div class="d-flex align-items-center gap-3">
-            <select class="symbol-select" value="@selectedSymbol" @onchange="OnSymbolChanged">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <!-- Symbol filter -->
+            <select class="filter-select" style="width:130px;" value="@selectedSymbol" @onchange="OnSymbolChanged">
                 <option value="">All Symbols</option>
                 @foreach (var sym in availableSymbols)
                 {
                     <option value="@sym" selected="@(sym == selectedSymbol)">@sym</option>
+                }
+            </select>
+            <!-- Expiration date filter -->
+            <select class="filter-select" style="width:140px;" value="@selectedExpiry" @onchange="OnExpiryChanged">
+                <option value="">All Exp Dates</option>
+                @foreach (var d in availableExpiries)
+                {
+                    <option value="@d" selected="@(d == selectedExpiry)">@d</option>
                 }
             </select>
             <button class="btn btn-primary btn-sm" @onclick="LoadRecommendations" disabled="@isLoadingRec">
@@ -152,7 +160,7 @@
         <!-- LEFT: Recommendations list -->
         <div class="panel-card">
             <div class="panel-header">
-                <span>Recommended Options (@recommendations.Count)</span>
+                <span>Recommended Options (@filteredRecommendations.Count)</span>
                 <span style="font-size:10px; font-weight:normal; color:#666;">Click a row to see details →</span>
             </div>
             <div class="panel-body">
@@ -160,9 +168,9 @@
                 {
                     <div class="empty-hint">Loading recommendations...</div>
                 }
-                else if (!recommendations.Any())
+                else if (!filteredRecommendations.Any())
                 {
-                    <div class="empty-hint">No recommendations found. The WorkerService will populate this table as it detects large movements.</div>
+                    <div class="empty-hint">No recommendations found.</div>
                 }
                 else
                 {
@@ -180,7 +188,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var rec in recommendations)
+                            @foreach (var rec in filteredRecommendations)
                             {
                                 <tr class="@(selectedRec?.Id == rec.Id ? "selected-row" : "")"
                                     @onclick="() => SelectRecommendation(rec)">
@@ -206,7 +214,7 @@
                 <span>
                     @if (selectedRec != null)
                     {
-                        <span>Whale Activity near @selectedRec.ExpirationDate.ToString("yyyy-MM-dd") (@selectedRec.UnderlyingSymbol ±7 days)</span>
+                        <span>Whale Activity — @selectedRec.UnderlyingSymbol (@selectedRec.RelatedOptionSymbol)</span>
                     }
                     else
                     {
@@ -225,11 +233,10 @@
                 }
                 else if (!detailRows.Any())
                 {
-                    <div class="empty-hint">No whale-movement history found near this expiration date.</div>
+                    <div class="empty-hint">No whale-movement history found for this recommendation.</div>
                 }
                 else
                 {
-                    <!-- CALL table -->
                     var callRows = detailRows.Where(r => r.PutCall == "CALL").ToList();
                     var putRows  = detailRows.Where(r => r.PutCall == "PUT").ToList();
 
@@ -303,12 +310,18 @@
                 }
             </div>
 
-            <!-- Sum bar -->
             @if (selectedRec != null && detailRows.Any())
             {
+                var callTotal = detailRows.Where(r => r.PutCall == "CALL").Sum(r => r.AmtTraded);
+                var putTotal  = detailRows.Where(r => r.PutCall == "PUT").Sum(r => r.AmtTraded);
+                var total     = callTotal + putTotal;
+                var bias      = total > 0 ? (callTotal - putTotal) / total : 0;
                 <div class="sum-bar">
-                    <span class="sum-call">CALL Total: @FormatAmount(detailRows.Where(r => r.PutCall == "CALL").Sum(r => r.AmtTraded))</span>
-                    <span class="sum-put">PUT Total: @FormatAmount(detailRows.Where(r => r.PutCall == "PUT").Sum(r => r.AmtTraded))</span>
+                    <span class="sum-call">CALL: @FormatAmount(callTotal)</span>
+                    <span class="sum-put">PUT: @FormatAmount(putTotal)</span>
+                    <span style="color: @(bias >= 0 ? "#155724" : "#721c24"); font-size:11px;">
+                        Bias: @bias.ToString("P0") @(bias >= 0 ? "↑CALL" : "↓PUT")
+                    </span>
                 </div>
             }
         </div>
@@ -318,29 +331,38 @@
 
 @code {
     private List<RecommendedOption> recommendations = new();
+    private List<RecommendedOption> filteredRecommendations = new();
     private List<OptionContractHistory> detailRows = new();
     private RecommendedOption? selectedRec = null;
     private List<string> availableSymbols = new();
+    private List<string> availableExpiries = new();
     private string selectedSymbol = "";
+    private string selectedExpiry = "";
     private bool isLoadingRec = false;
     private bool isLoadingDetails = false;
 
     protected override async Task OnInitializedAsync()
     {
-        try
-        {
-            availableSymbols = await DataService.GetRecommendedUnderlyingSymbolsAsync();
-        }
-        catch { }
+        try { availableSymbols = await DataService.GetRecommendedUnderlyingSymbolsAsync(); } catch { }
         await LoadRecommendations();
     }
 
     private async Task OnSymbolChanged(ChangeEventArgs e)
     {
         selectedSymbol = e.Value?.ToString() ?? "";
+        selectedExpiry = "";
         selectedRec = null;
         detailRows.Clear();
         await LoadRecommendations();
+    }
+
+    private void OnExpiryChanged(ChangeEventArgs e)
+    {
+        selectedExpiry = e.Value?.ToString() ?? "";
+        selectedRec = null;
+        detailRows.Clear();
+        ApplyFilters();
+        StateHasChanged();
     }
 
     private async Task LoadRecommendations()
@@ -351,6 +373,19 @@
         {
             var sym = string.IsNullOrEmpty(selectedSymbol) ? null : selectedSymbol;
             recommendations = await DataService.GetRecommendedOptionsAsync(sym);
+
+            // Build expiry dropdown from loaded data
+            availableExpiries = recommendations
+                .Select(r => r.ExpirationDate.ToString("yyyy-MM-dd"))
+                .Distinct()
+                .OrderBy(d => d)
+                .ToList();
+
+            // Reset expiry filter if it's no longer in the list
+            if (!string.IsNullOrEmpty(selectedExpiry) && !availableExpiries.Contains(selectedExpiry))
+                selectedExpiry = "";
+
+            ApplyFilters();
         }
         catch (Exception ex)
         {
@@ -363,6 +398,15 @@
         }
     }
 
+    private void ApplyFilters()
+    {
+        filteredRecommendations = string.IsNullOrEmpty(selectedExpiry)
+            ? recommendations
+            : recommendations
+                .Where(r => r.ExpirationDate.ToString("yyyy-MM-dd") == selectedExpiry)
+                .ToList();
+    }
+
     private async Task SelectRecommendation(RecommendedOption rec)
     {
         selectedRec = rec;
@@ -371,7 +415,7 @@
         StateHasChanged();
         try
         {
-            detailRows = await DataService.GetRecommendationDetailsAsync(rec.UnderlyingSymbol, rec.ExpirationDate);
+            detailRows = await DataService.GetRecommendationDetailsAsync(rec.OptionSymbol, rec.UnderlyingSymbol);
         }
         catch (Exception ex)
         {
