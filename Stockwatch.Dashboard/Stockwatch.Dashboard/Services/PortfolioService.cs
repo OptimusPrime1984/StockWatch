@@ -346,24 +346,18 @@ namespace StockWatch.Dashboard.Services
         // =====================================================================
 
         // Get row counts per symbol for the history table
-        public async Task<List<(string Symbol, int RowCount, DateTime Oldest, DateTime Newest)>> GetHistorySymbolStatsAsync()
+        public async Task<List<SymbolStatEntry>> GetHistorySymbolStatsAsync()
         {
             using var conn = new SqlConnection(_connectionString);
-            var rows = await conn.QueryAsync(@"
+            return (await conn.QueryAsync<SymbolStatEntry>(@"
                 SELECT
-                    UNDERLYING_SYMBOL               AS Symbol,
-                    COUNT(*)                        AS RowCount,
-                    MIN(CREATE_DATETIME_UTC)        AS Oldest,
-                    MAX(CREATE_DATETIME_UTC)        AS Newest
+                    UNDERLYING_SYMBOL   AS Symbol,
+                    COUNT(*)            AS RowCount,
+                    MIN(CREATE_DATETIME_UTC) AS Oldest,
+                    MAX(CREATE_DATETIME_UTC) AS Newest
                 FROM OPTION_CONTRACTS_HISTORY
                 GROUP BY UNDERLYING_SYMBOL
-                ORDER BY RowCount DESC");
-            return rows.Select(r => (
-                (string)r.Symbol,
-                (int)r.RowCount,
-                (DateTime)r.Oldest,
-                (DateTime)r.Newest
-            )).ToList();
+                ORDER BY RowCount DESC")).ToList();
         }
 
         // Archive expired options (SP_ARCHIVE_EXPIRED_OPTION_HISTORY)
