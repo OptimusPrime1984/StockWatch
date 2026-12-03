@@ -425,21 +425,21 @@ namespace StockWatch.Dashboard.Services
         }
 
         // Get archive log (last 30 entries)
-        public async Task<List<dynamic>> GetArchiveLogAsync()
+        public async Task<List<ArchiveLogEntry>> GetArchiveLogAsync()
         {
             using var conn = new SqlConnection(_connectionString);
-            return (await conn.QueryAsync(@"
+            return (await conn.QueryAsync<ArchiveLogEntry>(@"
                 SELECT TOP 30
-                    LOG_ID          AS LogId,
-                    RUN_DATETIME_UTC AS RunAt,
-                    UNDERLYING_SYMBOL AS Symbol,
-                    ROWS_ARCHIVED   AS Archived,
-                    ROWS_DELETED    AS Deleted,
-                    DRY_RUN         AS IsDryRun,
-                    STATUS,
-                    ERROR_MESSAGE   AS Error
+                    LOG_ID              AS LogId,
+                    RUN_DATETIME_UTC    AS RunAt,
+                    UNDERLYING_SYMBOL   AS Symbol,
+                    ROWS_ARCHIVED       AS Archived,
+                    ROWS_DELETED        AS Deleted,
+                    DRY_RUN             AS IsDryRun,
+                    STATUS              AS Status,
+                    ERROR_MESSAGE       AS Error
                 FROM STOCKWATCH_BACKUP.dbo.ARCHIVE_RUN_LOG
-                ORDER BY RUN_DATETIME_UTC DESC")).Cast<dynamic>().ToList();
+                ORDER BY RUN_DATETIME_UTC DESC")).ToList();
         }
     }
 }
