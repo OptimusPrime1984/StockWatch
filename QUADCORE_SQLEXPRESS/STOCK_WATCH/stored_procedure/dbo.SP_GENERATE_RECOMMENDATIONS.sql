@@ -9,7 +9,7 @@
 --   whose expiration is within ±7 days AND meets recommendation criteria:
 --     - (BID + ASK) / 2 < 100
 --     - DELTA > 0.3
---     - EXPIRATION_DATE between today+9months and today+12months
+--     - EXPIRATION_DATE between today+@MinExpiryMonths and today+@MaxExpiryMonths
 --
 --   Directional bias filter:
 --     For CALL candidates: (call_total - put_total) / (call_total + put_total) >= 0.3
@@ -23,6 +23,8 @@
 -- Parameters:
 --   @UnderlyingSymbol  VARCHAR(10)  - ticker being processed (e.g. 'AMD')
 --   @Threshold         DECIMAL      - dollar amount threshold for "large movement"
+--   @MinExpiryMonths   INT          - months from today for the earliest expiry (default 6)
+--   @MaxExpiryMonths   INT          - months from today for the latest expiry  (default 12)
 -- =============================================================================
 
 USE [STOCK_WATCH]
@@ -30,14 +32,16 @@ GO
 
 CREATE OR ALTER PROCEDURE [dbo].[SP_GENERATE_RECOMMENDATIONS]
     @UnderlyingSymbol   VARCHAR(10),
-    @Threshold          DECIMAL(18,2) = 1000000
+    @Threshold          DECIMAL(18,2) = 1000000,
+    @MinExpiryMonths    INT           = 6,
+    @MaxExpiryMonths    INT           = 12
 AS
 BEGIN
     SET NOCOUNT ON;
 
     DECLARE @Today      DATE = CAST(GETUTCDATE() AS DATE);
-    DECLARE @MinExpiry  DATE = DATEADD(MONTH,  9, @Today);
-    DECLARE @MaxExpiry  DATE = DATEADD(MONTH, 12, @Today);
+    DECLARE @MinExpiry  DATE = DATEADD(MONTH, @MinExpiryMonths, @Today);
+    DECLARE @MaxExpiry  DATE = DATEADD(MONTH, @MaxExpiryMonths, @Today);
     DECLARE @LookBack   DATE = DATEADD(DAY,  -30, @Today);
     DECLARE @BiasMin    DECIMAL(5,2) = 0.3;
 

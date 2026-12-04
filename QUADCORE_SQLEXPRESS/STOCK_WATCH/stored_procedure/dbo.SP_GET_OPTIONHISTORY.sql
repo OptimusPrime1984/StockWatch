@@ -37,7 +37,7 @@ BEGIN
         END AS TradeType
     FROM [STOCK_WATCH].[dbo].[OPTION_CONTRACTS_HISTORY] och WITH (NOLOCK)
     WHERE och.[UNDERLYING_SYMBOL] = @UnderlyingSymbol
-      AND och.[EXPIRATION_DATE]   > @ExpirationDateFilter
+      AND och.[EXPIRATION_DATE]   >= @ExpirationDateFilter
       AND och.[STRIKE_PRICE]      > 5
       AND ABS((och.[ASK] + och.[BID]) / 2.0 * och.[VOLUME_CHANGE] * 100.0) > 1000000
     ORDER BY och.[CREATE_DATETIME_UTC] ASC;

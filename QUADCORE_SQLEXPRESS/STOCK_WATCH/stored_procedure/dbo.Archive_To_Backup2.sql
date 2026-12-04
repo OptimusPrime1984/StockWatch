@@ -1,0 +1,95 @@
+-- =============================================================================
+-- Script: Archive 2026-03 ~ 2026-08 to STOCKWATCH_BACKUP2
+-- Source: STOCK_WATCH.dbo.OPTION_CONTRACTS_HISTORY
+-- Target: STOCKWATCH_BACKUP2.dbo.OPTION_CONTRACTS_HISTORY_ARCHIVE
+--
+-- 分批处理，每批 5000 行，每批独立事务，可随时中断重跑。
+-- 重跑安全：INSERT 有 NOT EXISTS 保护，DELETE 有 EXISTS 确认。
+-- =============================================================================
+
+USE [STOCK_WATCH];
+GO
+
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+DECLARE @BatchSize      INT      = 5000;
+DECLARE @DateFrom       DATETIME = '2026-03-01';
+DECLARE @DateTo         DATETIME = '2026-09-01';  -- 不含 9 月
+
+DECLARE @BatchRows      INT = 0;
+DECLARE @TotalArchived  INT = 0;
+DECLARE @TotalDeleted   INT = 0;
+
+CREATE TABLE #Batch (HISTORY_ID BIGINT NOT NULL PRIMARY KEY);
+
+WHILE 1 = 1
+BEGIN
+    TRUNCATE TABLE #Batch;
+
+    -- 取一批
+    INSERT INTO #Batch (HISTORY_ID)
+    SELECT TOP (@BatchSize) HISTORY_ID
+    FROM STOCK_WATCH.dbo.OPTION_CONTRACTS_HISTORY WITH (UPDLOCK, ROWLOCK)
+    WHERE CREATE_DATETIME_UTC >= @DateFrom
+      AND CREATE_DATETIME_UTC  < @DateTo
+    ORDER BY HISTORY_ID;
+
+    SET @BatchRows = @@ROWCOUNT;
+
+    IF @BatchRows = 0 BREAK;
+
+    BEGIN TRANSACTION;
+
+    -- INSERT 进 BACKUP2（跳过已存在的）
+    INSERT INTO STOCKWATCH_BACKUP2.dbo.OPTION_CONTRACTS_HISTORY_ARCHIVE
+    (
+        HISTORY_ID, OPTION_SYMBOL, UNDERLYING_SYMBOL,
+        BID, ASK, LAST_PRICE, TOTAL_VOLUME, OPEN_INTEREST,
+        VOLATILITY, DELTA, STRIKE_PRICE, VOLUME_CHANGE,
+        PUT_CALL, CREATE_DATETIME_UTC, UNDERLYING_PRICE,
+        EXPIRATION_DATE, ARCHIVED_DATETIME_UTC
+    )
+    SELECT
+        s.HISTORY_ID, s.OPTION_SYMBOL, s.UNDERLYING_SYMBOL,
+        s.BID, s.ASK, s.LAST_PRICE, s.TOTAL_VOLUME, s.OPEN_INTEREST,
+        s.VOLATILITY, s.DELTA, s.STRIKE_PRICE, s.VOLUME_CHANGE,
+        s.PUT_CALL, s.CREATE_DATETIME_UTC, s.UNDERLYING_PRICE,
+        s.EXPIRATION_DATE, GETUTCDATE()
+    FROM STOCK_WATCH.dbo.OPTION_CONTRACTS_HISTORY s
+    INNER JOIN #Batch b ON b.HISTORY_ID = s.HISTORY_ID
+    WHERE NOT EXISTS (
+        SELECT 1 FROM STOCKWATCH_BACKUP2.dbo.OPTION_CONTRACTS_HISTORY_ARCHIVE a
+        WHERE a.HISTORY_ID = s.HISTORY_ID
+    );
+
+    SET @TotalArchived += @@ROWCOUNT;
+
+    -- DELETE 源表（只删已确认写进 BACKUP2 的）
+    DELETE s
+    FROM STOCK_WATCH.dbo.OPTION_CONTRACTS_HISTORY s
+    INNER JOIN #Batch b ON b.HISTORY_ID = s.HISTORY_ID
+    WHERE EXISTS (
+        SELECT 1 FROM STOCKWATCH_BACKUP2.dbo.OPTION_CONTRACTS_HISTORY_ARCHIVE a
+        WHERE a.HISTORY_ID = s.HISTORY_ID
+    );
+
+    SET @TotalDeleted += @@ROWCOUNT;
+
+    COMMIT TRANSACTION;
+
+    PRINT CONCAT('Batch done  |  archived: ', @TotalArchived, '  deleted: ', @TotalDeleted);
+END
+
+DROP TABLE #Batch;
+
+-- 写日志
+INSERT INTO STOCKWATCH_BACKUP2.dbo.ARCHIVE_RUN_LOG
+    (UNDERLYING_SYMBOL, DATE_RANGE_FROM, DATE_RANGE_TO, ROWS_ARCHIVED, ROWS_DELETED, DRY_RUN, STATUS, NOTE)
+VALUES
+    (NULL, @DateFrom, DATEADD(DAY, -1, @DateTo), @TotalArchived, @TotalDeleted, 0,
+     CASE WHEN @TotalArchived > 0 THEN 'SUCCESS' ELSE 'NOTHING_TO_DO' END,
+     'Batch archive from STOCK_WATCH to STOCKWATCH_BACKUP2');
+
+PRINT CONCAT('=== DONE  total archived: ', @TotalArchived, '  total deleted: ', @TotalDeleted, ' ===');
+GO

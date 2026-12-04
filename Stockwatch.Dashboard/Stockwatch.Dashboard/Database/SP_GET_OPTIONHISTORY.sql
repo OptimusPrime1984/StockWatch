@@ -80,7 +80,7 @@ BEGIN
     FROM CTE
     WHERE
         AmtTraded > 1000000
-        AND EXPIRATION_DATE > @ExpirationDateFilter
+        AND EXPIRATION_DATE >= @ExpirationDateFilter
     ORDER BY CreateDateTimeEst ASC;
 END
 GO
