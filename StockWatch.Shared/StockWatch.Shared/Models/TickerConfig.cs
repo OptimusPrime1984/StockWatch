@@ -11,5 +11,7 @@ namespace StockWatch.Shared.Models
         public string TICKER { get; set; }
         public string TELEGRAM_GROUP_ID { get; set; }
         public string TELEGRAM_TOKEN { get; set; }
+        public bool RECOMMENDATION_ENABLED { get; set; }
+        public bool IS_ACTIVE { get; set; }
     }
 }

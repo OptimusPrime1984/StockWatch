@@ -66,7 +66,7 @@ namespace StockWatch.WorkerService.Services
 
                 using var conn = new SqlConnection(sqlConn);
                 await conn.OpenAsync(ct);
-                var tickerConfigs = (await conn.QueryAsync<TickerConfig>("SELECT * FROM WATCHED_TICKERS")).ToList();
+                var tickerConfigs = (await conn.QueryAsync<TickerConfig>("SELECT * FROM WATCHED_TICKERS WHERE IS_ACTIVE = 1")).ToList();
                 var apiPool = await GetAllTokens();
                 if (!apiPool.Any())
                 {
@@ -166,10 +166,21 @@ namespace StockWatch.WorkerService.Services
             try
             {
                 await WriteToStaging(data, rootSymbol, underlyingPrice, conn);
-                await conn.ExecuteAsync(
-                    "EXEC [dbo].[SP_GENERATE_RECOMMENDATIONS] @UnderlyingSymbol, @Threshold",
-                    new { UnderlyingSymbol = rootSymbol, Threshold = (decimal)threshold });
-                _logger.LogInformation($"[REC] Recommendations updated for {rootSymbol}.");
+
+                if (tickerConfig.RECOMMENDATION_ENABLED)
+                {
+                    var minMonths = _config.GetValue<int>("Config:RecommendationMinMonths", 6);
+                    var maxMonths = _config.GetValue<int>("Config:RecommendationMaxMonths", 12);
+                    await conn.ExecuteAsync(
+                        "EXEC [dbo].[SP_GENERATE_RECOMMENDATIONS] @UnderlyingSymbol, @Threshold, @MinExpiryMonths, @MaxExpiryMonths",
+                        new { UnderlyingSymbol = rootSymbol, Threshold = (decimal)threshold, MinExpiryMonths = minMonths, MaxExpiryMonths = maxMonths });
+                    _logger.LogInformation($"[REC] Recommendations updated for {rootSymbol}.");
+                }
+                else
+                {
+                    _logger.LogInformation($"[REC] Skipped recommendations for {rootSymbol} (RECOMMENDATION_ENABLED = false).");
+                    await conn.ExecuteAsync("DELETE FROM [OPTION_CHAIN_STAGING] WHERE [UNDERLYING_SYMBOL] = @s", new { s = rootSymbol });
+                }
             }
             catch (Exception ex)
             {
